@@ -30,6 +30,12 @@ main.cinema{position:fixed;inset:0;z-index:10;width:100%;height:100%;max-width:n
 #privacy button:focus-visible{outline:3px solid #92d1ff;outline-offset:3px}
 #privacy[hidden]{display:none}
 #privacy.fallback{display:block;position:fixed;top:15%;left:5%;right:5%;margin:auto}
+#captionBox{color:#eff6ff;background:#101e33;border:1px solid #365780;border-radius:14px;padding:20px;max-width:min(86vw,24rem)}
+#captionBox::backdrop{background:#03091499}
+#captionBox select{display:block;font:inherit;max-width:100%;padding:.7rem;margin:.7rem 0}
+#captionBox button,#captions{background:#1763cb}
+#captionBox[hidden]{display:none}
+#captionBox.fallback{display:block;position:fixed;top:12%;z-index:20}
 </style>
 <dialog id="privacy" hidden aria-labelledby="privacyTitle" aria-describedby="privacyText">
 <h1 id="privacyTitle">Your name stays private</h1>
@@ -44,8 +50,15 @@ main.cinema{position:fixed;inset:0;z-index:10;width:100%;height:100%;max-width:n
 <button id="personal" disabled>Join live</button>
 <button id="share" hidden>Copy guest link</button>
 <button id="mute">Mute</button>
+<button id="captions" disabled>Subtitles</button>
 <button id="full">Full screen</button>
 </nav>
+<dialog id="captionBox" hidden aria-label="Subtitles">
+<label>Subtitles<select id="captionChoice"></select></label>
+<label id="otherLabel" hidden>Get another language<select id="otherChoice"></select></label>
+<p id="captionNote" role="status"></p>
+<button id="captionDone">Done</button>
+</dialog>
 <p role="status" id="message">Checking the host clock…</p>
 <section id="queuePanel" hidden>
   <h2>Up next</h2>
@@ -249,6 +262,91 @@ function heartbeat() {
     blocked || v.paused ? 'Waiting' : v.readyState < 3 ? 'Buffering' : 'Playing';
   return hostKey ? {} : {'X-Guest':guestId,'X-Playback':playback};
 }
+const capButton=byId('captions'), capBox=byId('captionBox'), capChoice=byId('captionChoice');
+const otherChoice=byId('otherChoice'), capNote=byId('captionNote');
+const displayLanguage=typeof Intl.DisplayNames==='function'?new Intl.DisplayNames(['en'],{type:'language'}):null;
+const langName=c=>displayLanguage?displayLanguage.of(c):c.toUpperCase();
+let selected='', track=null, capKey='', capInfo=null, requestKey='';
+function removeTrack(){
+  if(track){track.track.mode='disabled';track.remove();track=null;}
+}
+function closeCaptions(){
+  if(capBox.open && capBox.close)capBox.close();
+  capBox.hidden=true;
+  revealControls();
+}
+capButton.onclick=()=>{
+  capBox.hidden=false;
+  if(capBox.showModal)capBox.showModal();
+  else capBox.classList.add('fallback');
+  capChoice.focus();
+};
+byId('captionDone').onclick=closeCaptions;
+capBox.oncancel=()=>{capBox.hidden=true;};
+function chooseCaption(code){
+  selected=code; requestKey=''; capKey='';
+  removeTrack();
+  capNote.textContent='';
+  updateCaptions(capInfo);
+}
+capChoice.onchange=()=>{
+  byId('otherLabel').hidden=capChoice.value!=='more';
+  if(capChoice.value==='more')otherChoice.focus();
+  else chooseCaption(capChoice.value);
+};
+otherChoice.onchange=()=>{if(otherChoice.value)chooseCaption(otherChoice.value);};
+function updateCaptions(info){
+  capInfo=info;
+  if(!info){
+    removeTrack(); capKey=requestKey=selected='';capButton.disabled=true;
+    capButton.textContent='Subtitles';closeCaptions();return;
+  }
+  const entries=Object.keys(info.states);
+  const key=JSON.stringify([info,selected,revision]);
+  if(key===capKey)return;
+  capKey=key;
+  capButton.disabled=!entries.length&&!info.provider;
+  const options=[new Option('Off','')];
+  const codes=[...new Set([info.default,...entries,selected].filter(Boolean))];
+  for(const c of codes){
+    const opt=new Option(langName(c)+(c===info.default?' (default)':''),c);
+    opt.disabled=!info.provider&&!info.states[c];
+    options.push(opt);
+  }
+  const extra=info.languages.filter(c=>!codes.includes(c));
+  if(extra.length)options.push(new Option('Get another language…','more'));
+  otherChoice.replaceChildren(new Option('Select language',''),...extra.map(c=>new Option(langName(c),c)));
+  byId('otherLabel').hidden=true;
+  capChoice.replaceChildren(...options);capChoice.value=selected;
+  const stateNow=info.states[selected];
+  capButton.textContent='Subtitles';
+  if(!selected){capNote.textContent='Off';return;}
+  if(stateNow==='ready'){
+    capButton.textContent='Subtitles · '+selected.toUpperCase();
+    capNote.textContent=langName(selected);
+    if(!track){
+      track=document.createElement('track');
+      track.kind='subtitles';track.srclang=selected;track.label=langName(selected);
+      track.src='subtitles/'+revision+'/'+selected;
+      track.onerror=()=>{capNote.textContent='Could not load this track.';};
+      v.append(track);track.track.mode='showing';
+    }
+    return;
+  }
+  removeTrack();
+  if(stateNow==='unavailable'||(!stateNow&&!info.provider&&!info.scanning)){
+    capNote.textContent='Unavailable for this title.';return;
+  }
+  capNote.textContent='Preparing '+langName(selected)+'…';
+  capButton.textContent='Subtitles · Preparing…';
+  if(stateNow==='preparing'||info.scanning)return;
+  const id=revision+'/'+selected;
+  if(requestKey===id)return;
+  requestKey=id;
+  fetch('subtitles/'+id,{method:'POST',headers:{'X-Subtitle':'1'}})
+    .then(r=>{if(!r.ok)throw Error();})
+    .catch(()=>{if(requestKey===id){capNote.textContent='Unavailable. Try again later.';capButton.textContent='Subtitles';requestKey='';}});
+}
 async function sync(action='status') {
   if (closed || busy) return;
   const seq = ++generation;
@@ -262,7 +360,7 @@ async function sync(action='status') {
       ...(busy ? {method:'POST',headers:{Authorization:'Bearer '+hostKey}} : {})});
     if (seq !== generation) return;
     if (r.status === 404 || r.status === 403) {
-      closed = true;
+      closed = true;updateCaptions(null);
       v.pause();
       v.removeAttribute('src');
       v.load();
@@ -273,7 +371,7 @@ async function sync(action='status') {
     const data = await r.json();
     if (seq !== generation) return;
     if (data.state === 'lobby') {
-      state='lobby'; held=blocked=waitingForMedia=false;
+      updateCaptions(null);state='lobby'; held=blocked=waitingForMedia=false;
       revision=null; queueRevision=-1;
       if (v.hasAttribute('src')) { v.pause(); v.removeAttribute('src'); v.load(); }
       byId('role').textContent=hostKey?'Host':'Guest';
@@ -285,11 +383,13 @@ async function sync(action='status') {
     const changed = state !== data.state || switched;
     revision = data.media_revision;
     if (switched) {
+      removeTrack();capKey=requestKey='';
       v.src = 'movie.mp4?v='+revision;
       v.load();
     }
     byId('role').textContent = (hostKey ? 'Host' : 'Guest')+' · '+data.title;
     waitingForMedia=!!data.waiting_for_media;
+    updateCaptions(data.captions);
     state = data.state;
     position = data.position;
     stamp = (start + performance.now()) / 2;

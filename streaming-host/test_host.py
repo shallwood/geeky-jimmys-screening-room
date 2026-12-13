@@ -13,7 +13,7 @@ import engine
 from screening import Handler, Session
 
 
-def request(session, path, method="GET", management=False, body=b"", key="", byte_range="", location=False):
+def request(session, path, method="GET", management=False, body=b"", key="", byte_range="", location=False, subtitle=False):
     client, peer = socket.socketpair()
     server = SimpleNamespace(session=session, management=management)
 
@@ -26,6 +26,8 @@ def request(session, path, method="GET", management=False, body=b"", key="", byt
     with client:
         client.settimeout(10)
         extra = f"Range: bytes={byte_range}\r\n" if byte_range else ""
+        if subtitle:
+            extra += "X-Subtitle: 1\r\n"
         client.sendall((f"{method} {path} HTTP/1.0\r\nAuthorization: Bearer {key}\r\n"
                         f"{extra}Content-Length: {len(body)}\r\n\r\n").encode() + body)
         r = http.client.HTTPResponse(client, method=method)

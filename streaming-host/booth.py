@@ -6,6 +6,7 @@ import os
 import ssl
 import threading
 import time
+import subtitles
 from collections import deque
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -124,6 +125,8 @@ class Monitor:
     def view(self, s):
         t = self.finished or time.monotonic()
         return dict(s.snapshot(), title=s.title if s.token else '', party=bool(s.host_key), join_code=s.join_code, join_url=s.public+'/join',
+                    subtitle_languages=s.captions.languages,subtitle_choices=list(subtitles.CODES),
+                    subtitle_provider=bool(s.captions.url),
                     scan=s.library.snapshot(s),basic=s.basic,history_revision=s.history.revision,
                     saved_position=s.history.last[1] if s.history.last else None,
                     history_error=s.history.failed,
@@ -138,6 +141,11 @@ def dispatch(s, obj):
     with s.lock:
         s.advance()
         if action == 'status':
+            return 200,s.monitor.view(s)
+        if action=='subtitle-settings':
+            if not s.captions.configure(s.history.db,obj.get('languages')):
+                return 400,'Choose one default and up to three different additional languages'
+            s.prepare_captions()
             return 200,s.monitor.view(s)
         if action=='remove-pending':
             if not s.library.prep.remove_pending(obj.get('index'),obj.get('pending_id')):

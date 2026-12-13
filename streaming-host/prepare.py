@@ -206,6 +206,7 @@ class Preparation:
                 self.job.update(started=time.monotonic(),assigned=None,fallback=None,mode='Checking media',title=title,step=f'{i}/{len(items)}',percent=0)
                 if not p.is_file() or p.resolve()!=p:
                     raise ValueError
+                s.captions.prepare(p)
                 if action=='prepare-selection':
                     result=self.resolve(p)
                     with s.lock:
@@ -400,6 +401,7 @@ class Preparation:
                 time.sleep(.5)
                 continue
             try:
+                s.captions.prepare(p)
                 path=self.resolve(p) if s.token else self.resolve(p,(s,title))
                 duration=engine.duration(path)
                 with s.lock:

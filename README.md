@@ -46,3 +46,11 @@ See CONTRIBUTING.md for tests and DEPENDENCIES.md for runtime components.
 ## Licence
 
 Application source is licensed under Apache-2.0. See LICENSE for the terms. Third-party components retain their own licences.
+
+## Subtitles
+
+Place Film.en.srt or Film.ur.vtt beside Film.mkv. Matching files in Subs or Subtitles also work. An untagged Film.srt uses the default language. The booth checks matching SRT, WebVTT, ASS and SSA files before embedded text streams, including MP4 timed text. Image-based tracks such as PGS require external OCR. Text is converted to WebVTT in the background. Off is the initial setting for every viewer.
+
+In console Settings, select the default and up to three additional languages to prepare. Other local languages can be selected during playback. Each viewer chooses independently. The booth shares temporary tracks in memory and clears them on Stop, End Session or settings changes. The original files remain untouched.
+
+Optional provider integration requires a compatible HTTPS endpoint. Leave SUBTITLE_PROVIDER empty for local-only operation. If enabled, use an endpoint without a query string, for example https://captions.example.org/track. The booth sends GET requests with title (the original filename stem) and language (two-letter code). The service should return UTF-8 WebVTT up to 2 MiB, or HTTP 404 if unavailable. Redirects are rejected. Only use a trusted service with permission to distribute its tracks. No provider account, credentials or subtitle content is supplied.

@@ -10,6 +10,7 @@ services:
     ports:
       - "${LISTEN_IP:-127.0.0.1}:${HOST_PORT:-9390}:9390"
     environment:
+      SUBTITLE_PROVIDER: ${SUBTITLE_PROVIDER:-}
       BOOTH_CACHE: /booth-cache
       BIND: 0.0.0.0
       TITLE: ${TITLE:?set TITLE}

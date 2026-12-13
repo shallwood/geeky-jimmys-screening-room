@@ -43,7 +43,26 @@ function graph(rows){
  g.fillStyle='#adbed4';g.fillText('−5 min',90,335);g.fillText('Now',956,335);
 }
 function row(...children){let r=node('div','','row');r.append(...children);return r;}
+let savedLanguages='';
+function subtitleSettings(d){
+ const key=JSON.stringify(d.subtitle_languages);
+ if(!key||savedLanguages===key)return;
+ savedLanguages=key;
+ const names=typeof Intl.DisplayNames==='function'?new Intl.DisplayNames(['en'],{type:'language'}):null;
+ const choices=d.subtitle_choices.map(c=>[names?names.of(c):c,c]).sort();
+ $('subtitleLanguages').replaceChildren(...[0,1,2,3].map(i=>{
+   const label=node('label',i?'Extra '+i+' ':'Default ');
+   const sel=node('select');
+   if(i)sel.add(new Option('None',''));
+   for(const [name,c] of choices)sel.add(new Option(name,c));
+   sel.value=d.subtitle_languages[i]||'';
+   label.append(sel);return label;
+ }));
+ $('subtitleProvider').textContent=d.subtitle_provider?'Local tracks and HTTPS provider':'Local and embedded tracks only';
+}
+$('saveSubtitles').onclick=()=>run('subtitle-settings',{languages:[...$('subtitleLanguages').querySelectorAll('select')].map(s=>s.value).filter(Boolean)});
 function render(d){
+ subtitleSettings(d);
  current=d;signedIn(true);
  const stats=d.stats,last=d.rows.at(-1)||{},party=d.party,idle=d.state==='idle';
  $('live').textContent=d.state==='playing'?'Live':d.state[0].toUpperCase()+d.state.slice(1);

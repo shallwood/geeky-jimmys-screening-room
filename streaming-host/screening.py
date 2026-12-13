@@ -19,6 +19,7 @@ import engine
 import booth
 import catalogue
 import history
+import subtitles
 
 KEY = Path("/tmp/screening-admin")
 JOIN = Path(__file__).with_name("join.html").read_bytes()
@@ -49,6 +50,7 @@ class Session:
         self.admin = secrets.token_urlsafe(32)
         self.catalog = {**(catalog or {}), title: path}
         self.history = history.History()
+        self.captions = subtitles.Subtitles(self.history.db)
         room = self.history.db.execute("SELECT guest,host,code FROM room").fetchone()
         self.room, self.room_host, self.join_code = tuple(room) if room else ("","","")
         self.join_failures = []
@@ -73,12 +75,20 @@ class Session:
         elapsed = 0 if self.anchor is None else time.monotonic() - self.anchor
         return min(self.opening_limit or self.duration, self.offset + elapsed)
 
+    def source_file(self):
+        return self.catalog.get(self.title,self.path)
+
+    def prepare_captions(self):
+        if self.host_key:
+            self.captions.prepare(self.source_file(),self.duration,active=True)
+
     def snapshot(self):
         data = {"state": self.state, "active_requests": len(self.active)}
         if self.host_key:
             if self.opening_limit:
                 data['opening']=True
                 data['waiting_for_media']=self.position()>=self.opening_limit
+            data['captions']=self.captions.status(self.source_file())
             data.update(position=self.position(), duration=self.duration,
                         title=self.title, media_revision=self.media_revision)
         return data
@@ -103,6 +113,7 @@ class Session:
             except (OSError, ValueError, subprocess.SubprocessError):
                 return 422, "could not determine movie duration"
             self.monitor.event("Queued "+title)
+            self.captions.prepare(self.catalog[title],duration)
             self.queue.append((title, path, duration))
             self.advance()
         elif action == "queue-remove":
@@ -147,6 +158,7 @@ class Session:
         self.queue_revision += 1
         self.offset, self.anchor = 0.0, time.monotonic()
         self.history.begin(self)
+        self.prepare_captions()
 
     def control(self, action):
         if not self.host_key or action not in ("pause", "resume"):
@@ -200,6 +212,7 @@ class Session:
                     self.room = self.room_host = self.join_code = ""
                     self.join_failures.clear()
                 self.library.prep.cancel()
+                self.captions.clear()
                 if self.token:
                     self.monitor.sample(self)
                     self.monitor.event("Playback stopped" if self.room else "Session ended")
@@ -261,6 +274,7 @@ class Session:
                 if reuse:
                     self.media_revision = 1 + secrets.randbelow(2**48)
                 self.offset, self.anchor = 0.0, None
+                self.prepare_captions()
                 return 200, {"guest": base + "/watch", "host": base + "/watch#host=" + self.host_key}
             links = {"vlc": base + "/movie.ts"}
             if not local:
@@ -331,6 +345,13 @@ class Handler(BaseHTTPRequestHandler):
             if self.path in ("/join","/join/"):
                 return self.join(True)
             parts = self.path.split("/")
+            if len(parts)==5 and parts[2]=='subtitles':
+                with s.lock:
+                    if (not s.host_key or not secrets.compare_digest(parts[1].encode(),s.token.encode())
+                            or parts[3]!=str(s.media_revision) or not self.headers.get('X-Subtitle')=='1'):
+                        return self.reply(404)
+                    ok=s.captions.request(s.source_file(),parts[4])
+                return self.reply(202 if ok else 409)
             if len(parts) != 3 or parts[2] not in ("pause", "resume", "queue", "queue-add", "queue-remove", "queue-next"):
                 return self.reply(404)
             action = parts[2]
@@ -380,6 +401,15 @@ class Handler(BaseHTTPRequestHandler):
         if not self.server.management and path_only in ("/join","/join/"):
             return self.join()
         parts = path_only.split("/")
+        if not self.server.management and len(parts)==5 and parts[2]=='subtitles':
+            with s.lock:
+                if (not s.host_key or not secrets.compare_digest(parts[1].encode(),s.token.encode())
+                        or parts[3]!=str(s.media_revision)):
+                    return self.reply(404)
+                track=s.captions.get(s.source_file(),parts[4])
+            if not track:
+                return self.reply(404)
+            return self.reply(200,track,"text/vtt; charset=utf-8")
         if self.server.management or len(parts) != 3:
             return self.reply(404)
         _, token, name = parts
