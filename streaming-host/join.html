@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Join the screening room</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#08101e;color:#eff6ff;font:1.2rem system-ui,sans-serif;text-align:center}
+main{margin:12vh auto;padding:1.5rem;max-width:26rem}small{color:#82bbff;letter-spacing:.14em}h1{font-size:1.9rem}
+input,button{font:inherit;width:100%;border-radius:.65rem;padding:.8rem;margin-top:1rem}
+input{background:#101e33;border:2px solid #719bcd;color:white;text-align:center;font:2rem monospace;letter-spacing:.25em}
+button{background:#1763cb;border:0;color:white;font-weight:bold;cursor:pointer}
+:focus{outline:4px solid #92d1ff;outline-offset:3px}[hidden]{display:none}
+</style>
+<main><small>SCREENING ROOM</small><h1>Join the screening</h1>
+<p role="status">MESSAGE</p>
+<form method="post" action="/join" ACTIVE>
+<label for="code">Enter the six-digit code</label>
+<input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required autofocus>
+<button>Join room</button></form>
+<a href="/join" style="color:#92d1ff" REFRESH>Check again</a></main></html>

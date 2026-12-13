@@ -1,0 +1,30 @@
+services:
+  screening-stream:
+    build: .
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "${LISTEN_IP:-127.0.0.1}:${HOST_PORT:-9390}:9390"
+    environment:
+      BOOTH_CACHE: /booth-cache
+      BIND: 0.0.0.0
+      TITLE: ${TITLE:?set TITLE}
+      MEDIA_FILE: ${MEDIA_FILE:?set MEDIA_FILE}
+      MEDIA_CATALOG: ${MEDIA_CATALOG:-}
+      PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL}
+      LOCAL_URL: ${LOCAL_URL:-}
+    volumes:
+      - booth-cache:/booth-cache
+      - type: bind
+        source: ${MEDIA_DIR:?set MEDIA_DIR}
+        target: /media
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  booth-cache:

@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Screening Room • Watch party</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#101016;color:#f4f2ff}
+main{max-width:1120px;margin:auto;padding:3vw}
+header,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:16px 0}
+header{justify-content:space-between;color:#c4acf9;font-weight:600}
+video{display:block;background:black;width:100%;max-height:74vh;aspect-ratio:16/9;border-radius:12px}
+button{font:600 16px system-ui;color:white;background:#39344e;border:none;padding:12px 18px;border-radius:9px;cursor:pointer}
+#global,#personal{background:#7145d8}
+button:disabled{opacity:.55;cursor:default}
+output{font-variant-numeric:tabular-nums}
+p{color:#c5c0d4}
+main.cinema{position:fixed;inset:0;z-index:10;width:100%;height:100%;max-width:none;margin:0;padding:0;background:black;overflow:hidden}
+.cinema video{width:100%;height:100%;max-height:none;aspect-ratio:auto;object-fit:contain;border-radius:0}
+.cinema header,.cinema #queuePanel{display:none}
+.cinema nav{position:absolute;bottom:0;left:0;right:0;justify-content:center;margin:0;padding:20px 8px;padding-bottom:max(20px,env(safe-area-inset-bottom));background:linear-gradient(transparent,#000c)}
+.cinema #message{position:absolute;top:0;left:0;right:0;margin:0;padding:12px;text-align:center;color:white;background:#0009;pointer-events:none}
+.cinema.quiet{cursor:none}
+.cinema.quiet nav,.cinema.quiet #message{opacity:0;pointer-events:none}
+#privacy{box-sizing:border-box;width:90%;max-width:24rem;padding:24px;border:1px solid #365780;border-radius:16px;background:#101e33;color:#eff6ff;text-align:center}
+#privacy::backdrop{background:#030914d9}
+#privacy h1{margin:0;font-size:1.3rem}
+#privacy p{color:#d6e5fa;line-height:1.5}
+#privacy button{width:100%;background:#1763cb}
+#privacy button:focus-visible{outline:3px solid #92d1ff;outline-offset:3px}
+#privacy[hidden]{display:none}
+#privacy.fallback{display:block;position:fixed;top:15%;left:5%;right:5%;margin:auto}
+</style>
+<dialog id="privacy" hidden aria-labelledby="privacyTitle" aria-describedby="privacyText">
+<h1 id="privacyTitle">Your name stays private</h1>
+<p id="privacyText">The host sees a guest number, playback status and time connected. Cloudflare can see your IP address.</p>
+<button id="enterRoom" autofocus>Continue</button>
+</dialog>
+<main>
+<header><span id="role">Screening Room</span><output id="clock">Connecting…</output></header>
+<video playsinline preload="metadata"></video>
+<nav>
+<button id="global" hidden disabled>Play for everyone</button>
+<button id="personal" disabled>Join live</button>
+<button id="share" hidden>Copy guest link</button>
+<button id="mute">Mute</button>
+<button id="full">Full screen</button>
+</nav>
+<p role="status" id="message">Checking the host clock…</p>
+<section id="queuePanel" hidden>
+  <h2>Up next</h2>
+  <label for="queueTitle">Title</label>
+  <select id="queueTitle"></select>
+  <button id="queueAdd">Add to queue</button>
+  <button id="queueNext">Play next now</button>
+  <ol id="queueEntries"></ol>
+  <p id="queueMessage" role="status"></p>
+</section>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const v = document.querySelector('video');
+const hostKey = new URLSearchParams(location.hash.slice(1)).get('host');
+const globalButton = byId('global'), personal = byId('personal');
+const message = byId('message');
+byId('role').textContent = hostKey ? 'Host · Watch party' : 'Guest · Watch party';
+globalButton.hidden = !hostKey;
+byId('share').hidden = !hostKey;
+byId('share').onclick = async () => {
+  const guest = new URL(location.href);
+  guest.hash = '';
+  try {
+    await navigator.clipboard.writeText(guest.href);
+    byId('share').textContent = 'Guest link copied';
+  } catch {
+    window.prompt('Copy guest link', guest.href);
+  }
+};
+let state = 'waiting', position = 0, stamp = 0, held = false, blocked = false;
+let generation = 0, busy = false, pending = false, closed = false;
+let waitingForMedia=false;
+let revision = null, queueRevision = -1, queueBusy = false;
+const select = byId('queueTitle'), entries = byId('queueEntries');
+let catalogueVersion = '';
+async function queue(action='queue', payload={}) {
+  payload.catalog_version = catalogueVersion;
+  if (!hostKey || queueBusy || closed) return;
+  queueBusy = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(()=>controller.abort(),4000);
+  try {
+    const r = await fetch(action, {method:'POST', cache:'no-store',signal:controller.signal,
+      headers:{Authorization:'Bearer '+hostKey,'Content-Type':'application/json'},
+      body:JSON.stringify(payload)});
+    if (r.status === 403 || r.status === 404) {
+      byId('queuePanel').hidden = true;
+      return;
+    }
+    const data = await r.json();
+    if (!r.ok) {
+      if (action !== 'queue') byId('queueMessage').textContent = String(data);
+      return;
+    }
+    byId('queuePanel').hidden = false;
+    if (action !== 'queue') byId('queueMessage').textContent = '';
+    if (data.catalog) {
+      const previous = select.value;
+      catalogueVersion = data.catalog_version;
+      select.replaceChildren(...data.catalog.map(title=>new Option(title,title)));
+      if (data.catalog.includes(previous)) select.value = previous;
+    }
+    if (data.queue_revision !== queueRevision) {
+      queueRevision = data.queue_revision;
+      entries.replaceChildren(...data.queue.map((title,index)=>{
+        const item = document.createElement('li'), remove = document.createElement('button');
+        const expected = queueRevision;
+        remove.textContent = 'Remove';
+        remove.onclick = ()=>queue('queue-remove',{index, revision:expected});
+        item.append(title+' ',remove);
+        return item;
+      }));
+    }
+    byId('queueNext').disabled = !data.queue.length;
+    byId('queueAdd').disabled = !select.options.length;
+  } catch {
+    if (action !== 'queue') byId('queueMessage').textContent = 'Couldn’t reach the host.';
+  } finally {
+    clearTimeout(timeout);
+    queueBusy = false;
+    if (action !== 'queue') sync();
+  }
+}
+byId('queueAdd').onclick = ()=>queue('queue-add',{title:select.value});
+byId('queueNext').onclick = ()=>queue('queue-next');
+function target() {
+  return position + (state === 'playing' ? (performance.now()-stamp)/1000 : 0);
+}
+function render() {
+  const running = state === 'playing';
+  globalButton.disabled = busy || closed || !['paused','playing'].includes(state);
+  globalButton.textContent = running ? 'Pause everyone' : 'Play for everyone';
+  personal.disabled = !running || closed;
+  personal.hidden = !!hostKey && !blocked && !held;
+  personal.textContent = held || blocked ? 'Join live' : 'Pause just me';
+  message.textContent = closed ? 'Session ended. Request a new link.' :
+    state === 'lobby' ? 'Room open. Waiting for the host to start playback…' :
+    v.error ? 'Video playback failed. Check the movie format.' :
+    state === 'waiting' ? 'Waiting for the host connection…' :
+    waitingForMedia ? 'Preparing the rest of the movie…' :
+    state === 'ended' ? 'Movie finished.' :
+    held ? 'You paused locally. Join live to catch up.' :
+    !running ? (hostKey ? 'Paused for everyone.' : 'Waiting for the host to play.') :
+    blocked ? 'Tap Join live to allow playback.' :
+    v.readyState < 3 ? 'Buffering…' : 'Following the host';
+}
+function align(force=false) {
+  if (closed || held || state === 'lobby' || state === 'waiting') return;
+  const now = target();
+  if (v.readyState && Number.isFinite(v.duration)) {
+    const delta = Math.abs(v.currentTime-now);
+    if (delta > (force ? 0.08 : 1.25) && (!v.seeking || force))
+      v.currentTime = Math.min(v.duration, now);
+  }
+  if (state !== 'playing' || waitingForMedia) {
+    v.pause();
+  } else if (v.paused && !blocked && !pending && !v.ended) {
+    pending = true;
+    v.play().catch(() => {
+      if (state === 'playing' && !held && !closed) blocked = true;
+    }).finally(() => { pending = false; render(); });
+  }
+  render();
+}
+// Native fullscreen and lock-screen controls bypass our personal button.
+v.addEventListener('pause',()=>{
+  if (closed || held || state !== 'playing' || waitingForMedia ||
+      !v.paused || v.ended || v.error || !v.readyState) return;
+  held = true;
+  blocked = false;
+  render();
+});
+v.addEventListener('play',()=>{
+  if (closed || v.paused) return;
+  // The host primes playback during a user gesture before Resume returns.
+  if (hostKey && busy && state === 'paused') return;
+  if (state !== 'playing' || waitingForMedia) {
+    v.pause();
+    return;
+  }
+  if (held || blocked) {
+    held = blocked = false;
+    align(true);
+  }
+});
+personal.onclick = () => {
+  if (held || blocked) {
+    held = blocked = false;
+    align(true);
+  } else {
+    held = true;
+    v.pause();
+    render();
+  }
+};
+byId('mute').onclick = () => {
+  v.muted = !v.muted;
+  byId('mute').textContent = v.muted ? 'Unmute' : 'Mute';
+};
+const screenBox=document.querySelector('main'), fullButton=byId('full');
+let hideControls;
+function revealControls(){
+  if(!screenBox.classList.contains('cinema')) return;
+  screenBox.classList.remove('quiet');
+  clearTimeout(hideControls);
+  hideControls=setTimeout(()=>{
+    if(!v.paused && !held && !blocked && !closed) screenBox.classList.add('quiet');
+  },2800);
+}
+function fullscreenChanged(){
+  const active=(document.fullscreenElement || document.webkitFullscreenElement)===screenBox;
+  clearTimeout(hideControls);
+  screenBox.classList.toggle('cinema',active);
+  screenBox.classList.remove('quiet');
+  fullButton.textContent=active?'Exit full screen':'Full screen';
+  revealControls();
+}
+for(const event of ['fullscreenchange','webkitfullscreenchange'])
+  document.addEventListener(event,fullscreenChanged);
+for(const event of ['mousemove','touchstart','click','keydown','focusin'])
+  screenBox.addEventListener(event,revealControls,{passive:true});
+for(const event of ['playing','pause','error','ended'])
+  v.addEventListener(event,revealControls);
+fullButton.onclick=async()=>{
+  const exit=document.exitFullscreen || document.webkitExitFullscreen;
+  const enter=screenBox.requestFullscreen || screenBox.webkitRequestFullscreen;
+  if(screenBox.classList.contains('cinema')){
+    if(exit) await exit.call(document);
+    return;
+  }
+  if(enter){
+    try { await enter.call(screenBox); return; } catch {}
+  }
+  if(v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+  else if(v.requestFullscreen) await v.requestFullscreen();
+};
+const guestId = Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>n.toString(16).padStart(2,'0')).join('');
+function heartbeat() {
+  const playback = v.error ? 'Error' : v.ended ? 'Ended' : held || state === 'paused' ? 'Paused' :
+    blocked || v.paused ? 'Waiting' : v.readyState < 3 ? 'Buffering' : 'Playing';
+  return hostKey ? {} : {'X-Guest':guestId,'X-Playback':playback};
+}
+async function sync(action='status') {
+  if (closed || busy) return;
+  const seq = ++generation;
+  const start = performance.now();
+  busy = action !== 'status';
+  if (busy) globalButton.disabled = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(()=>controller.abort(),4000);
+  try {
+    const r = await fetch(action, {cache:'no-store',signal:controller.signal,headers:heartbeat(),
+      ...(busy ? {method:'POST',headers:{Authorization:'Bearer '+hostKey}} : {})});
+    if (seq !== generation) return;
+    if (r.status === 404 || r.status === 403) {
+      closed = true;
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
+      byId('clock').textContent = 'Inactive';
+      return;
+    }
+    if (!r.ok) throw Error();
+    const data = await r.json();
+    if (seq !== generation) return;
+    if (data.state === 'lobby') {
+      state='lobby'; held=blocked=waitingForMedia=false;
+      revision=null; queueRevision=-1;
+      if (v.hasAttribute('src')) { v.pause(); v.removeAttribute('src'); v.load(); }
+      byId('role').textContent=hostKey?'Host':'Guest';
+      byId('clock').textContent='Waiting for playback';
+      byId('queuePanel').hidden=true;
+      return;
+    }
+    const switched = revision !== data.media_revision;
+    const changed = state !== data.state || switched;
+    revision = data.media_revision;
+    if (switched) {
+      v.src = 'movie.mp4?v='+revision;
+      v.load();
+    }
+    byId('role').textContent = (hostKey ? 'Host' : 'Guest')+' · '+data.title;
+    waitingForMedia=!!data.waiting_for_media;
+    state = data.state;
+    position = data.position;
+    stamp = (start + performance.now()) / 2;
+    byId('clock').textContent = state.toUpperCase() + ' · ' +
+      new Date(position*1000).toISOString().slice(11,19);
+    align(changed);
+  } catch {
+    if (seq === generation) {
+      revision=null; state = 'waiting';
+      v.pause();
+      byId('clock').textContent = 'Reconnecting…';
+    }
+  } finally {
+    clearTimeout(timeout);
+    if (seq === generation) { busy = false; render(); }
+  }
+}
+globalButton.onclick = () => {
+  if (state === 'paused') {
+    blocked = false;
+    // Ask for playback in the click gesture for mobile browsers.
+    v.play().catch(()=>{ if (v.paused) { blocked = true; render(); } });
+  }
+  sync(state === 'playing' ? 'pause' : 'resume');
+};
+v.addEventListener('loadedmetadata',()=>align(true));
+for (const event of ['playing','waiting','error','canplay']) v.addEventListener(event,render);
+function startPlayer(){
+  document.addEventListener('visibilitychange',()=>{if (!document.hidden) sync();});
+  poll();
+}
+async function poll() {
+  await sync();
+  if (hostKey && !closed && state!=='lobby') void queue();
+  if (!closed) setTimeout(poll,1000);
+}
+if (hostKey) {
+  startPlayer();
+} else {
+  const notice=byId('privacy'), enter=byId('enterRoom');
+  screenBox.hidden=true;
+  notice.hidden=false;
+  function continueToRoom(){
+    if (notice.hidden) return;
+    notice.hidden=true;
+    if (notice.open && notice.close) notice.close();
+    screenBox.hidden=false;
+    startPlayer();
+  }
+  enter.onclick=continueToRoom;
+  notice.addEventListener('cancel',event=>{event.preventDefault();continueToRoom();});
+  if (notice.showModal) notice.showModal();
+  else {notice.classList.add('fallback');enter.focus();}
+}
+</script>
+</html>

@@ -1,0 +1,55 @@
+# Merge after streaming-host/compose.yaml using ./booth
+services:
+  booth-keys:
+    build: ../streaming-console
+    network_mode: none
+    user: "0:0"
+    command: ["sh","certs.sh"]
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - booth-server:/server
+      - booth-client:/client
+  screening-stream:
+    depends_on:
+      booth-keys:
+        condition: service_completed_successfully
+    environment:
+      BOOTH_TLS: /tls
+      BOOTH_FAST_START: "${BOOTH_FAST_START:-1}"
+      BOOTH_WORKERS: /workers
+      RENDER_ROOT: /rendered
+    volumes:
+      - booth-server:/tls:ro
+      - ../streaming-workers:/workers
+      - ../streaming-rendered:/rendered:ro
+    networks: [frontend,control]
+  screening-console:
+    build: ../streaming-console
+    init: true
+    depends_on:
+      booth-keys:
+        condition: service_completed_successfully
+      screening-stream:
+        condition: service_started
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-https://console.example.org}
+    ports:
+      - "127.0.0.1:9400:9400"
+    volumes:
+      - booth-client:/tls:ro
+    networks: [dashboard,control]
+volumes:
+  booth-cache:
+  booth-server:
+  booth-client:
+networks:
+  frontend: {}
+  dashboard: {}
+  control:
+    internal: true

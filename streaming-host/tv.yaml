@@ -1,0 +1,11 @@
+services:
+  screening-stream:
+    environment:
+      TV_ROOT: /tv
+    volumes:
+      - type: bind
+        source: ${TV_DIR:?set TV_DIR}
+        target: /tv
+        read_only: true
+        bind:
+          create_host_path: false

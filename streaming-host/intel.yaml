@@ -1,0 +1,9 @@
+services:
+  screening-stream:
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128:rw
+    group_add:
+      - "${BOOTH_RENDER_GID:?missing render device group}"
+    environment:
+      LIBVA_DRIVER_NAME: i965
+      BOOTH_VAAPI: /dev/dri/renderD128

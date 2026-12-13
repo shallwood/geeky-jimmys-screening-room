@@ -1,0 +1,11 @@
+services:
+  screening-stream:
+    environment:
+      SMB_MOVIES_ROOT: /smb-movies
+    volumes:
+      - type: bind
+        source: ${SMB_MOVIES_DIR:?set SMB_MOVIES_DIR}
+        target: /smb-movies
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Management Console | Screening Room</title><link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/camera.svg" type="image/svg+xml">
+<header><img class="brand" src="/camera.svg" alt="">
+<div><h1>Management Console</h1><small>Host · Digital Projection Booth</small></div>
+<b id="live">Offline</b><span id="elapsed"></span></header>
+<form id="login" hidden><h2>Host sign-in</h2><p>Enter the private key from the console container.</p><input type="password" id="secret" autocomplete="current-password" required placeholder="Console login key" aria-label="Console login key"><button>Connect to booth</button><p id="fail" role="alert"></p></form>
+<div id="app" hidden>
+<nav><a href="#overview">⌂　Overview</a><a href="#library">▦　Catalogue</a><a href="#history">◷　Play history</a><a href="#player">▷　Playback</a><a href="#queue">☷　Queue</a><a href="#guests">♧　Guests</a><a href="#diagnostics">▥　Diagnostics</a><a href="#report">▤　Session report</a><a href="#settings">⚙　Settings</a><button id="logout">Sign out</button></nav>
+<section id="library" hidden>
+<div class="libraryHead"><div><h2>Catalogue</h2><small id="libCount"></small></div>
+<button id="scan">↻ Scan for new content</button></div>
+<small id="scanInfo" role="status"></small>
+<div class="now"><span id="nowTitle"></span><a href="#queue" id="queueLink">View queue</a></div>
+<div class="activity" id="libraryWorkers"></div><div id="job" hidden></div>
+<div id="readiness" aria-label="Filter by readiness"></div><div class="tools"><small id="coverage"></small><button id="checkAll">Check media · entire library</button></div><div id="types"></div>
+<div class="tools"><input type="search" placeholder="Search by title, episode or filename" id="search" aria-label="Search catalogue">
+<select id="sort" aria-label="Sort results"><option value="default">Default order</option><option value="az">Title A–Z</option><option value="za">Title Z–A</option><option value="year">Newest year</option></select></div>
+<div id="trail"></div><div id="seasons"></div>
+<div id="batch"></div>
+<div id="results"></div><div id="pages"></div>
+</section>
+<main id="overview">
+<div class="col">
+<div id="cards"></div>
+<section id="diagnostics"><h2>Live resource usage <small>Last 5 minutes</small></h2><canvas width="1100" height="350" aria-label="Container CPU and outbound traffic over five minutes"></canvas>
+<div class="legend"><span>● CPU · % of one core</span><span>● Outbound · Mbps</span></div></section>
+<section id="player"><div class="art">▶</div><div class="details"><small id="caption">Now playing</small><h3 id="title">No active party</h3>
+<progress id="progress" max="1" value="0"></progress><div id="times"></div>
+<div class="controls"><button data-act="restart" title="Restart title" aria-label="Restart title">⏮</button><button id="toggle">▶</button><button data-act="stop" title="Stop playback" aria-label="Stop playback">■</button><button data-act="queue-next" title="Skip to next" aria-label="Skip to next">⏭</button></div></div></section>
+<div class="pad" id="roomControls" hidden><strong id="joinCode" hidden></strong><button id="endSession" hidden>End Session</button></div>
+<section id="history"><h2>Play history <small>Last 100 plays</small></h2><div id="plays"></div></section>
+<section id="report"><h2>Session statistics</h2><div id="stats"></div></section>
+</div>
+<div class="col">
+<section id="queue"><h2>Playback queue <small id="count"></small></h2><div class="activity" id="queueWorkers"></div><div id="items"></div><div id="pending"></div>
+<div class="pad"><input type="search" id="quick" placeholder="Quick select a title…" aria-label="Quick select"><select id="catalog" aria-label="Movie title"></select><button id="add">＋ Add content to queue</button>
+<label>Automatic playback <input type="checkbox" role="switch" id="auto"></label>
+<button id="watchNow">Watch in browser</button><button id="invite">Copy guest link</button><input id="link" readonly hidden aria-label="Guest link"></div></section>
+<section id="guests"><h2>Guest activity <small id="connected"></small></h2><div id="people"></div></section>
+<section><h2>Live activity log</h2><div id="events"></div></section>
+<button id="export">⇩　Export session report (CSV)</button>
+<section id="settings"><h2>Settings</h2><div class="pad"><label>Refresh dashboard <select id="rate"><option value="2000">2 seconds</option><option value="5000">5 seconds</option><option value="10000">10 seconds</option></select></label><small>Host samples every 5 seconds. Figures cover the streaming container only.</small></div></section>
+</div></main></div>
+<div id="notice" role="status" hidden></div>
+<script src="/dashboard.js"></script></html>

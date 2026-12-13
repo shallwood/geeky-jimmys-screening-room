@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../streaming-host"
+if [ "${1:-}" = gpu-test ]; then
+  set -- exec -T screening-stream python -B -c 'import os,prepare,sys
+d=os.getenv("BOOTH_VAAPI")
+ok=bool(d and prepare.gpu_test(d))
+print("Intel VA-API H.264 test passed" if ok else "GPU unavailable or test failed")
+sys.exit(0 if ok else 1)'
+fi
+if [ -n "${SMB_MOVIES_DIR:-}" ] && [ "$SMB_MOVIES_DIR" != off ]; then
+  export SMB_MOVIES_DIR
+  set -- -f smb-movies.yaml "$@"
+fi
+if [ -n "${TV_DIR:-}" ]; then
+  export TV_DIR
+  set -- -f tv.yaml "$@"
+fi
+if [ "${BOOTH_GPU:-auto}" != off ] && [ -c /dev/dri/renderD128 ]; then
+  BOOTH_RENDER_GID=$(stat -c %g /dev/dri/renderD128)
+  export BOOTH_RENDER_GID
+  set -- -f intel.yaml "$@"
+fi
+exec docker compose -f compose.yaml -f ../streaming-console/compose.yaml "$@"
