@@ -2,6 +2,28 @@
 
 A self-hosted watch party for your own media. One booth keeps time. Each guest can pause locally and rejoin the shared position. The management console scans movies and TV, prepares compatible files, manages a queue and reports playback activity.
 
+## Requirements
+
+**Linux and Docker Engine with Compose v2 or newer** run the booth and console. Provide readable media storage and two HTTPS origins. Guests use a browser. A GPU, Mac workers and online subtitle services are optional.
+
+Start with [installation](docs/INSTALLATION.md) and [the user guide](docs/USER-GUIDE.md).
+
+## Documentation
+
+- [Working on Screening Room](AGENTS.md)
+- [Screening Room architecture](ARCHITECTURE.md)
+- [Install on Linux](docs/INSTALLATION.md)
+- [Configuration reference](docs/CONFIGURATION.md)
+- [Security and privacy](SECURITY.md)
+- [Public changelog](CHANGELOG.md)
+- [Run a screening](docs/USER-GUIDE.md)
+- [Operations and recovery](docs/OPERATIONS.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [Hardware and capacity](docs/HARDWARE.md)
+- [Roadmap](docs/ROADMAP.md)
+- [Mac worker](remote-worker/README.md) and [HTTPS pairing](streaming-host/HTTPS-WORKERS.md)
+- [Contributing](CONTRIBUTING.md), [dependencies](DEPENDENCIES.md) and [licence](LICENSE)
+
 ## Project folders
 
 | Folder | Purpose |
