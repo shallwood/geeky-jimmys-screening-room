@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+python3 "$(dirname "$0")/sync-worker.py" --check
 cd "$(dirname "$0")/streaming-host"
 mkdir -p test-media
 if [ ! -e test-media/sample.mp4 ]; then

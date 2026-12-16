@@ -16,3 +16,19 @@ streaming-rendered/
 *.avi
 *.srt
 *.vtt
+
+# Local worker identities, media cache and maintenance files
+*.plist
+*.crt
+*.p12
+*.token
+*.db
+*.bak
+*.env
+*.nfo
+*.partial
+streaming-cache/
+https-jobs/
+worker-keys/
+streaming-console/titleslist.txt
+streaming-console/fix-dragon-nfo.py

@@ -12,6 +12,12 @@ from pathlib import Path
 ORIGIN = os.getenv('CONSOLE_ORIGIN','https://console.example.org')
 STATIC = {'/camera.svg':('camera.svg','image/svg+xml'),'/':('index.html','text/html; charset=utf-8'),'/style.css':('style.css','text/css'),
           '/dashboard.js':('dashboard.js','text/javascript')}
+STATIC.update({
+    '/manifest.webmanifest':('manifest.webmanifest','application/manifest+json'),
+    '/install.js':('install.js','text/javascript'),
+    '/sw.js':('sw.js','text/javascript'),
+    **{f'/app-{n}.png':(f'app-{n}.png','image/png') for n in (180,192,512)}
+})
 LOCK = threading.Lock()
 PASSWORD = secrets.token_urlsafe(32)
 sessions = {}
@@ -46,13 +52,17 @@ class Console(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','private, no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
-        self.send_header('Content-Security-Policy',"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
         if cookie is not None:
             self.send_header('Set-Cookie','__Host-booth='+cookie+'; Secure; HttpOnly; Path=/; SameSite=Strict; Max-Age='+('28800' if cookie else '0'))
         if mime == 'text/csv':
             self.send_header('Content-Disposition','attachment; filename="screening-session.csv"')
         self.end_headers()
-        self.wfile.write(body)
+        if self.command!="HEAD":
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        self.do_GET()
 
     def do_GET(self):
         if self.path not in STATIC:

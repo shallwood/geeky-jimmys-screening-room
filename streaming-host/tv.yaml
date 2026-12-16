@@ -9,3 +9,10 @@ services:
         read_only: true
         bind:
           create_host_path: false
+  caption-writer:
+    volumes:
+      - type: bind
+        source: ${TV_DIR:?set TV_DIR}
+        target: /tv
+        bind:
+          create_host_path: false

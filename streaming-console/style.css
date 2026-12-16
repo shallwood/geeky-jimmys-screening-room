@@ -78,3 +78,50 @@ button,input,select{font:inherit;color:inherit;background:#101f37;padding:10px;b
 #results .tech{color:#b1c4df;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 #results .row span{min-width:0;overflow-wrap:anywhere}
 @media(max-width:600px){#readiness{grid-template-columns:repeat(3,1fr)}#readiness button{padding:8px;min-width:0}#readiness small{font-size:12px}}
+#roomControls{grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));align-items:center}
+#joinCode{grid-column:1/-1;overflow-wrap:anywhere}
+#watchHost{background:var(--highlight);color:white}
+#poster{display:block;width:100%;max-height:180px;object-fit:contain;border-radius:8px}
+@media(max-width:880px){#player .art{display:grid;width:18%}}
+.diskGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(248px,100%),1fr));gap:12px}
+.drive{display:grid;gap:8px;border:1px solid #294665;border-radius:10px;padding:14px;background:#0a1526}
+.drive strong{font-size:18px}.drive span{font-variant-numeric:tabular-nums;color:#c0d7f3}
+.drive.low strong,.drive.critical strong{color:#ffca85}
+.drive.low progress::-webkit-progress-value,.drive.critical progress::-webkit-progress-value{background:#ffaf56}
+.drive.low progress::-moz-progress-bar,.drive.critical progress::-moz-progress-bar{background:#ffaf56}
+#diskAlert{display:block;padding:12px 3vw;text-align:center;font-weight:600;text-decoration:none;color:#ffd097;background:#362618;white-space:normal;line-height:1.45;border:1px solid #905e30;font-size:13px}
+#storage .activityLine{flex-wrap:wrap}#storage small{line-height:1.5}
+
+.machine small{display:block;line-height:1.45;margin-top:4px}
+
+/* Compact room controls remain above section navigation while scrolling. */
+#transport{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:6px;padding:6px 2.6vw;background:#0b172b;border-bottom:1px solid #304767;box-shadow:0 4px 12px #0004}
+.transportInfo{flex:1;min-width:0;display:flex;align-items:baseline;gap:14px}
+.transportInfo strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+#transportTime{white-space:nowrap;font-size:12px;font-variant-numeric:tabular-nums}
+#transport button{display:grid;place-items:center;flex:none;width:36px;height:36px;padding:0;border-radius:50%}
+#transport svg{width:18px;height:18px;fill:currentColor}
+#transport [data-control=toggle]{background:var(--highlight);color:white}
+#transport [data-control=stop]{color:#ff9099}
+#transport button:enabled:hover{border-color:#86bfff;filter:brightness(1.2)}
+html:has(#transport:not([hidden])){scroll-padding-top:62px}
+@media(max-width:760px){
+ #transport{gap:3px;padding:6px}
+ .transportInfo{display:grid;gap:2px;grid-template-columns:minmax(0,1fr)}
+ #transportTime{overflow:hidden;text-overflow:ellipsis;font-size:11px}
+ #transport button{width:38px;height:38px}
+}
+
+/* Keep navigation accessible beneath the optional playback bar. */
+html{--transport-offset:0px}
+html:has(#transport:not([hidden])){--transport-offset:50px}
+@media(max-width:760px){
+ html:has(#transport:not([hidden])){--transport-offset:52px}
+}
+#app>nav{position:sticky;top:var(--transport-offset);z-index:4;align-self:start}
+@media(min-width:1161px){
+ #app>nav{max-height:calc(100dvh - var(--transport-offset));overflow-y:auto}
+}
+@media(max-width:1160px){
+ html,html:has(#transport:not([hidden])){scroll-padding-top:calc(var(--transport-offset) + 72px)}
+}

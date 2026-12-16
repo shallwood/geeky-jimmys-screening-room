@@ -41,11 +41,12 @@ if __name__=='__main__':
     parser.add_argument('files',type=Path,nargs='+')
     parser.add_argument('--movies',type=Path,default=Path('/Volumes/Movies'))
     parser.add_argument('--tv',type=Path,default=Path('/Volumes/TV'))
+    parser.add_argument('--smb-tv',type=Path)
     parser.add_argument('--output',type=Path,default=Path(__file__).resolve().parents[1]/'streaming-rendered')
     args=parser.parse_args()
     for f in args.files:
-        for kind,root in [('movies',args.movies),('tv',args.tv)]:
-            if f.resolve().is_relative_to(root.resolve()):
+        for kind,root in [('smb-tv',args.smb_tv),('movies',args.movies),('tv',args.tv)]:
+            if root and f.resolve().is_relative_to(root.resolve()):
                 render(f,root,args.output,kind)
                 break
         else:

@@ -17,6 +17,7 @@ video:fullscreen{height:100%;max-height:none;object-fit:contain;border-radius:0}
 video:-webkit-full-screen{height:100%;max-height:none;object-fit:contain;border-radius:0}
 </style>
 <main>
+<h2><img id="cover" hidden width="48" alt=""> <span id="movieTitle">Screening Room</span></h2>
 <video controls autoplay playsinline src="movie.mp4"></video>
 <nav><a id="vlc" href="play.m3u" download="ScreeningRoom.m3u">▶ Play in VLC</a>
 <button id="copy">Copy VLC link</button></nav>
@@ -67,6 +68,15 @@ async function poll() {
     }
     if (!response.ok) throw Error();
     const data = await response.json();
+    if(data.display_title){
+      el('movieTitle').textContent=data.display_title;
+      document.title=data.display_title+' · Screening Room';
+    }
+    if(data.artwork&&data.artwork!==video.dataset.art){
+      video.dataset.art=data.artwork;
+      el('cover').src=video.poster='artwork?v='+data.artwork;
+      el('cover').hidden=false;
+    }
     el('host').textContent = 'Host · ' + (data.active_requests ? 'Sending media' : 'Ready') +
       ' · Active media requests: ' + data.active_requests;
   } catch {

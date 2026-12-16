@@ -69,6 +69,22 @@ class TestSubtitles(unittest.TestCase):
             self.assertEqual(provider.call_count,3)
             self.assertEqual(pool.get(p,'fr'),VTT)
 
+    def test_language_errors(self):
+        from urllib.error import HTTPError
+        pool=Session('Sample',Path('test-media/sample.mp4'),'https://example.invalid').captions
+        pool.url='https://example.invalid'
+        pool.opensubs=None
+        pool.languages=['en','fr']
+        path=Path('test-media/sample.mp4')
+        errors=[HTTPError('private',401,'private',{},None),LookupError('private')]
+        with patch('subtitles.sources',return_value={}), patch('subtitles.fetch',side_effect=errors):
+            pool.prepare(path,300)
+            wait(pool)
+        self.assertEqual(pool.status(path)['reasons'],{'en':'Subtitle service denied access.',
+                                                      'fr':'No matching subtitles found.'})
+        self.assertNotIn('private',pool.provider_status)
+        self.assertNotEqual(subtitles.failure_reason(KeyError('data')),pool.status(path)['reasons']['fr'])
+
     def test_validation(self):
         self.assertEqual(subtitles.validate(VTT,10),VTT)
         for raw in (b'WEBVTT',b'wrong',VTT.replace(b'00.100',b'02.000'),VTT.replace(b'00:00:',b'01:00:')):

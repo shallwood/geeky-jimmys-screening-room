@@ -18,6 +18,30 @@ def wait(predicate):
 
 
 class TestCatalogue(unittest.TestCase):
+    def test_smb_tv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            movies,tv,extra=root/'movies',root/'tv',root/'smb-tv'
+            rel=Path('Example/Season 1/S01E01.mkv')
+            seed=movies/'Sample.mp4'
+            for path in (seed,tv/rel,extra/rel,extra/rel.with_name('S01E02.mkv')):
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes(b'test')
+            s=Session('Seed',seed,'https://example.invalid')
+            lib=s.library
+            lib.root,lib.tv,lib.smb_tv=movies,tv,extra
+            lib.render_root=root/'rendered'
+            rendered=lib.render_root/'tv'/(str(rel)+'.mp4')
+            rendered.parent.mkdir(parents=True)
+            rendered.write_bytes(b'rendered')
+            lib.scan(s)
+            self.assertTrue(lib.snapshot(s)['smb_tv'])
+            self.assertEqual(len(s.catalog),4)
+            rows=[r for r in lib.items(s) if r.get('source')=='SMB TV']
+            self.assertEqual(sorted(r['episode'] for r in rows),[1,2])
+            self.assertTrue(all(r['kind']=='show' and r['season']==1 and not r['prepared'] for r in rows))
+            self.assertEqual(lib.prep.ready[tv/rel],rendered)
+
     def test_second_movie_share(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()
@@ -155,19 +179,21 @@ class TestCatalogue(unittest.TestCase):
             choose('play-selection','Legacy')
             wait(lambda:lib.prep.job['busy'])
             self.assertTrue(s.basic)
-            self.assertEqual(len(list(cache.glob('*.mp4'))),3)
+            self.assertEqual(len([p for p in cache.glob('*.mp4') if '.' not in p.stem]),3)
             s.command('stop')
 
     def test_resume_after_abrupt_exit(self):
         import sys
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / 'sample.mp4'
+            path.write_bytes(Path('test-media/sample.mp4').read_bytes())
             result=subprocess.run([sys.executable,'-B','-c',"""
 import os, sys, time
 from pathlib import Path
 from screening import Session
 os.environ['BOOTH_CACHE']=sys.argv[1]
-s=Session('Sample',Path('test-media/sample.mp4').resolve(),'https://example.invalid')
+s=Session('Sample',Path(sys.argv[2]),'https://example.invalid')
 assert s.command('stream',title='Sample',party=True)[0]==200
 s.control('resume')
 s.offset=75
@@ -175,9 +201,8 @@ s.history.start(s)
 while not s.history.last or s.history.last[1]<75:
     time.sleep(.05)
 os._exit(17)
-""",tmp],timeout=12)
+""",tmp,str(path)],timeout=12)
             self.assertEqual(result.returncode,17)
-            path=Path('test-media/sample.mp4').resolve()
             with patch.dict('os.environ',BOOTH_CACHE=tmp):
                 s=Session('Sample',path,'https://example.invalid')
             s.library.root=path.parent
@@ -213,7 +238,11 @@ os._exit(17)
                 code,_=booth.dispatch(s,dict(action='play-selection',resume=True,
                     version=s.library.version,indices=indices))
                 self.assertEqual(code,200)
-                wait(lambda:not s.token)
+                # The room token is set before the saved offset inside the same lock.
+                def starting():
+                    with s.lock:
+                        return not s.token
+                wait(starting)
             def stop(s):
                 s.command('stop')
                 wait(lambda:s.library.prep.job.get('busy'))

@@ -1,0 +1,10 @@
+services:
+  screening-stream:
+    environment:
+      BOOTH_MEDIA_CACHE: /media-cache
+    volumes:
+      - type: bind
+        source: /mnt/storage/streaming-cache
+        target: /media-cache
+        bind:
+          create_host_path: false

@@ -1,4 +1,7 @@
 """Private mTLS API and five-second container metrics."""
+import re
+import shutil
+import sqlite3
 import csv
 import io
 import json
@@ -36,10 +39,84 @@ def counters():
     return time.monotonic(), cpu, ram, rx, tx
 
 
+def disk_status(path):
+    if not path:
+        return None
+    try:
+        total,used,free=shutil.disk_usage(path)
+    except OSError:
+        return None
+    if not total:
+        return None
+    level='critical' if free<3*1024**3 else 'low' if free<10*1024**3 or free<total*.1 else 'ok'
+    return dict(total=total,used=used,free=free,level=level)
+
+
+def storage_snapshot(s):
+    prep=s.library.prep
+    cache=prep.cache
+    root=os.getenv('BOOTH_CACHE')
+    report=dict(sampled=int(time.time()),root=disk_status(root),media=disk_status(cache),
+                migrated=bool(os.getenv('BOOTH_MEDIA_CACHE')),count=None,size=None,
+                next_due=None,due_count=0,due_size=0)
+    if cache:
+        try:
+            sizes=[p.stat().st_size for p in cache.iterdir()
+                   if re.fullmatch(r'[0-9a-f]{64}(?:\.(?:audio|480|720))?\.mp4',p.name) and not p.is_symlink() and p.is_file()]
+            report.update(count=len(sizes),size=sum(sizes))
+        except OSError:
+            pass
+    with s.lock:
+        report['deferred']=bool(prep.job.get('busy') or s.library.info['running'])
+        report['history_ok']=not s.history.failed
+        if cache and report['history_ok']:
+            try:
+                for _,_,due,size in prep.completed_cache(s):
+                    if report['next_due'] is None or due<report['next_due']:
+                        report['next_due']=due
+                    if due<=report['sampled']:
+                        report['due_count']+=1
+                        report['due_size']+=size
+            except sqlite3.Error:
+                report['history_ok']=False
+    return report
+
+
+class Guest:
+    """One anonymous player tab. Overlapping range requests share this meter."""
+    def __init__(self,name,t):
+        self.name=name
+        self.joined=self.seen=self.sampled=t
+        self.state=''
+        self.height=self.mbps=None
+        self.sent=self.previous=0
+        self.lock=threading.Lock()
+        self.metered=False
+        self.host=self.audio=False
+
+    def add(self,count):
+        with self.lock:
+            self.sent+=count
+            self.metered=True
+
+    def sample(self,t):
+        with self.lock:
+            if self.metered and t>self.sampled:
+                self.mbps=round((self.sent-self.previous)*8e-6/(t-self.sampled),3)
+            self.previous,self.sampled=self.sent,t
+
+    def view(self,t):
+        with self.lock:
+            return dict(name=self.name,audio=self.audio,seconds=int(t-self.joined),state=self.state,
+                        height=self.height,mbps=self.mbps,sent=self.sent if self.metered else None)
+
+
 class Monitor:
     fields = ['cpu', 'ram', 'inbound', 'outbound', 'guests', 'ffmpeg']
 
     def __init__(self):
+        self.storage=None
+        self.cleanup_at=None
         self.events = deque(maxlen=120)
         self.reset()
 
@@ -48,6 +125,7 @@ class Monitor:
         self.finished = None
         self.rows = deque(maxlen=17280)
         self.people = {}
+        self.host_joined=0
         self.joined = self.buffers = self.restarts = self.played = 0
         self.prev = counters()
         self.rx = self.tx = 0
@@ -57,22 +135,30 @@ class Monitor:
     def event(self, message):
         self.events.appendleft([now(), message])
 
-    def heartbeat(self, key, state):
+    def heartbeat(self, key, state, height="",host=False,audio=False):
         if state not in ('Playing','Paused','Buffering','Waiting','Error','Ended'):
             return
         t = time.monotonic()
+        if host:
+            key='host:'+key
         if key not in self.people:
             if len(self.people) >= 128:
                 return
-            self.joined += 1
-            label = f'Guest {self.joined:02d}'
-            self.people[key] = [label, t, t, '']
+            if host:
+                self.host_joined+=1
+                label=f'Host {self.host_joined:02d}'
+            else:
+                self.joined += 1
+                label = f'Guest {self.joined:02d}'
+            self.people[key] = Guest(label,t)
+            self.people[key].host=host
             self.event(label + ' joined')
         p = self.people[key]
-        if p[3] != state and state in ('Buffering','Error'):
-            self.event(p[0] + ' · ' + state)
+        if p.state != state and state in ('Buffering','Error'):
+            self.event(p.name + ' · ' + state)
             self.buffers += int(state == 'Buffering')
-        p[2:] = [t, state]
+        p.seen,p.state,p.audio=t,state,audio
+        p.height=int(height) if re.fullmatch(r'[1-9][0-9]{0,3}',height) else None
 
     def sample(self, session):
         if self.finished is not None:
@@ -82,9 +168,11 @@ class Monitor:
         elapsed = max(.001, t-old)
         self.prev = t,c,ram,rx,tx
         for k,p in list(self.people.items()):
-            if t - p[2] > 15:
-                self.event(p[0] + ' left')
+            if t - p.seen > 15:
+                self.event(p.name + ' left')
                 del self.people[k]
+            else:
+                p.sample(t)
         def rate(a,b,scale):
             return None if a is None or b is None else round(max(0,a-b)*scale/elapsed,3)
         if rx is not None and r0 is not None:
@@ -92,8 +180,9 @@ class Monitor:
             self.tx += max(0,tx-t0)
         count = sum(proc is not None and proc.poll() is None for _,proc in session.active.values())
         count += int(session.library.prep.job.get("process") is not None)
+        count += sum(job.get('process') is not None for job in list(session.library.prep.variants.values()))
         values = [rate(c,cpu0,.0001), None if ram is None else round(ram,2),
-                  rate(rx,r0,.000008),rate(tx,t0,.000008),len(self.people),count]
+                  rate(rx,r0,.000008),rate(tx,t0,.000008),sum(not p.host for p in self.people.values()),count]
         for key,val in zip(self.fields,values):
             if val is not None:
                 agg = self.totals[key]
@@ -124,22 +213,30 @@ class Monitor:
 
     def view(self, s):
         t = self.finished or time.monotonic()
-        return dict(s.snapshot(), title=s.title if s.token else '', party=bool(s.host_key), join_code=s.join_code, join_url=s.public+'/join',
+        return dict(s.snapshot(), storage=self.storage,cleanup_at=self.cleanup_at,title=s.title if s.token else '', party=bool(s.host_key), join_code=s.join_code, join_url=s.public+"/join",
                     subtitle_languages=s.captions.languages,subtitle_choices=list(subtitles.CODES),
                     subtitle_provider=bool(s.captions.url),
+                    subtitle_service='OpenSubtitles' if s.captions.opensubs else 'HTTPS provider',
+                    subtitle_result=s.captions.provider_status,
                     scan=s.library.snapshot(s),basic=s.basic,history_revision=s.history.revision,
                     saved_position=s.history.last[1] if s.history.last else None,
                     history_error=s.history.failed,
                     queue=[item[0] for item in s.queue], revision=s.queue_revision,
                     auto=s.auto, seconds=int(t-self.started) if s.token or self.finished else 0,
                     stats=self.summary(), rows=list(self.rows)[-60:], events=list(self.events)[:40],
-                    guests=[dict(name=p[0],seconds=int(t-p[1]),state=p[3]) for p in self.people.values()])
+                    hosts=[p.view(t) for p in self.people.values() if p.host],
+                    guests=[p.view(t) for p in self.people.values() if not p.host])
 
 
 def dispatch(s, obj):
     action = obj.get('action')
     with s.lock:
         s.advance()
+        if action=='artwork':
+            _,key,image=s.metadata.get(s.source_file())
+            if s.token and image and key==obj.get('key'):
+                return 200,image
+            return 404,'Artwork unavailable'
         if action == 'status':
             return 200,s.monitor.view(s)
         if action=='subtitle-settings':
@@ -197,6 +294,8 @@ def dispatch(s, obj):
             code,_ = s.command(action)
         elif action == 'invite' and s.room:
             return 200,{'url':s.public+'/'+s.room+'/watch'}
+        elif action == 'host-view' and s.room and s.room_host:
+            return 200,{'url':s.public+'/'+s.room+'/watch#host='+s.room_host}
         elif not s.host_key:
             return 409,'No active watch party'
         elif action in ('pause','resume'):
@@ -247,7 +346,7 @@ class API(BaseHTTPRequestHandler):
         binary = isinstance(out,bytes)
         body = out if binary else json.dumps(out).encode()
         self.send_response(code)
-        self.send_header('Content-Type','text/csv' if binary else 'application/json')
+        self.send_header('Content-Type',('image/jpeg' if data.get('action')=='artwork' else 'text/csv') if binary else 'application/json')
         self.send_header('Content-Length',str(len(body)))
         self.send_header('Cache-Control','no-store')
         self.end_headers()
@@ -277,15 +376,33 @@ def start(s):
     folder = os.getenv('BOOTH_TLS')
     if not folder:
         return
+    import worker_https
+    s.library.prep.load.start(lambda:s.library.prep.job.get("process"))
+    worker_https.start(SecureServer,folder)
     server = SecureServer(('0.0.0.0',9443),API)
     server.session,server.ctx = s,context(folder)
     threading.Thread(target=server.serve_forever,daemon=True).start()
+    def disks():
+        while True:
+            try:
+                s.monitor.storage=storage_snapshot(s)
+            except Exception as exc:
+                s.monitor.storage=None
+                print('Storage readings unavailable',type(exc).__name__,flush=True)
+            time.sleep(30)
+    threading.Thread(target=disks,daemon=True,name='booth-disk-usage').start()
     def tick():
         last = time.monotonic()
+        cleanup = last+60
+        s.monitor.cleanup_at=int(time.time())+60
         while True:
             time.sleep(.5)
             with s.lock:
                 s.advance()
+                if time.monotonic()>=cleanup:
+                    delay=s.library.prep.expire_watched(s)
+                    cleanup=time.monotonic()+delay
+                    s.monitor.cleanup_at=int(time.time())+delay
                 if time.monotonic()-last >= 5:
                     s.monitor.sample(s)
                     last = time.monotonic()

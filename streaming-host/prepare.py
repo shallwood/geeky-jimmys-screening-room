@@ -1,4 +1,7 @@
-"""Explicit, serial preparation of browser media outside the read-only NAS."""
+"""Ordered playback with parallel preparation of browser media outside the read-only NAS."""
+import telemetry
+import re
+import sqlite3
 import functools
 import hashlib
 import json
@@ -66,16 +69,26 @@ def convert(source, dest, job, plan=None):
     index,copy,sound = plan or inspect(source)
     args = ['ffmpeg' ,'-nostdin','-v','error','-threads','2','-i',str(source),'-map',
             '0:'+str(index),'-map','0:a:0?','-map_metadata','-1','-map_chapters','-1']
-    if not copy and job.get('vaapi'):
-        args[1:1]=va_args(job['vaapi'])
-        args+=va_encoder()
-    elif not copy and job.get('hardware'):
-        args += ['-c:v','h264_videotoolbox','-b:v','6M','-pix_fmt','yuv420p',
-                 '-vf','scale=trunc(iw/2)*2:trunc(ih/2)*2']
+    quality=job.get('quality')
+    if quality=='audio':
+        args=args[:args.index('-map')]+['-map','0:a:0','-vn','-map_metadata','-1','-map_chapters','-1']
+    elif copy and not quality:
+        args+=['-c:v','copy']
     else:
-        args += ['-c:v','copy'] if copy else ['-c:v','libx264','-threads','2','-preset','veryfast',
-            '-crf','22','-pix_fmt','yuv420p','-vf','scale=trunc(iw/2)*2:trunc(ih/2)*2']
-    args += ['-c:a','copy'] if sound else ['-c:a','aac','-ac','2','-b:a','160k']
+        width,height,rate={None:(1920,1080,'6M'),'720':(1280,720,'2500k'),
+                           '480':(854,480,'1000k')}[quality]
+        scale=(f"scale='min(iw,{width})':'min(ih,{height})':"
+               "force_original_aspect_ratio=decrease:force_divisible_by=2")
+        if job.get('vaapi'):
+            args[1:1]=va_args(job['vaapi'])
+            args+=['-vf',scale+',format=nv12,hwupload','-c:v','h264_vaapi','-profile:v','high']
+        else:
+            args+=['-vf',scale,'-pix_fmt','yuv420p']
+            args+=['-c:v','h264_videotoolbox'] if job.get('hardware') else [
+                '-c:v','libx264','-threads','2','-preset','veryfast']
+        args+=['-b:v',rate,'-maxrate',rate,'-bufsize',str(width*5000)]
+    args+=['-c:a','copy'] if sound and not quality and copy else ['-c:a','aac','-ac','2','-b:a','96k']
+    args+=['-movflags','+faststart']
     seconds = engine.duration(source)
     temp = dest.with_suffix('.partial.mp4')
     job['mode'] = preparation_mode((index,copy,sound))
@@ -84,7 +97,13 @@ def convert(source, dest, job, plan=None):
                                 stderr=subprocess.DEVNULL,text=True)
         job['process'] = proc
         try:
+            block={}
             for line in proc.stdout:
+                key,_,value=line.strip().partition('=')
+                block[key]=value
+                if key=='progress':
+                    job['performance']=telemetry.progress(block,seconds)
+                    block={}
                 if job.get('cancelled'):
                     raise InterruptedError
                 if line.startswith('out_time_us='):
@@ -104,13 +123,25 @@ def convert(source, dest, job, plan=None):
         temp.unlink(missing_ok=True)
 
 
+_local_video_lock=threading.Lock()
+
+
 def dispatch(source,dest,job,plan=None):
     plan=plan or inspect(source)
+    if job.get('quality') in ('480','720'):
+        plan=(plan[0],False,False)
     if workers.pool() and workers.request(source,dest,job,mode=preparation_mode(plan)):
         return
+    if not plan[1]:
+        with _local_video_lock:
+            return local_convert(source,dest,job,plan)
+    return local_convert(source,dest,job,plan)
+
+
+def local_convert(source,dest,job,plan):
     if job.get('cancelled'):
         raise InterruptedError
-    job.update(percent=0,fallback=job.pop('assigned',None))
+    job.update(performance={},percent=0,fallback=job.pop('assigned',None))
     device=os.getenv('BOOTH_VAAPI')
     if device and not plan[1]:
         job.update(assigned='Ubuntu · Intel VA-API',mode='Testing H.264 encoder')
@@ -122,7 +153,7 @@ def dispatch(source,dest,job,plan=None):
                 convert(source,dest,job,plan)
                 return
             except (ValueError,subprocess.SubprocessError):
-                job.update(percent=0,fallback='Intel VA-API',retry_reason='GPU encode failed')
+                job.update(performance={},percent=0,fallback='Intel VA-API',retry_reason='GPU encode failed')
             finally:
                 job.pop('vaapi',None)
         else:
@@ -135,14 +166,19 @@ def dispatch(source,dest,job,plan=None):
 
 class Preparation:
     def __init__(self):
-        self.cache = Path(os.environ['BOOTH_CACHE']) if os.getenv('BOOTH_CACHE') else None
+        self.load=telemetry.Sampler()
+        folder=os.getenv('BOOTH_MEDIA_CACHE') or os.getenv('BOOTH_CACHE')
+        self.cache=Path(folder) if folder else None
         self.ready = {}
+        self.variants={}
+        self.variant_locks={q:threading.Lock() for q in ('audio','480','720')}
         self.failed=set()
         self.job = {}
         self.keys = {}
         self.pending = []
         self.pending_id=uuid.uuid4().hex
         self.worker = None
+        self.ahead = {}
 
     def lookup(self,mapping):
         keys,ready = {},{}
@@ -155,15 +191,173 @@ class Preparation:
                     ready[p] = keys[p]
         return keys,ready
 
+    def variant_path(self,source,q):
+        base=self.keys.get(source)
+        if not base or q not in ('audio','480','720'):
+            return None
+        return base.with_suffix('.'+q+'.mp4')
+
+    def variant_status(self,source):
+        result={}
+        for q in ('audio','480','720'):
+            path=self.variant_path(source,q)
+            if path and not path.is_symlink() and path.is_file():
+                result[q]='ready'
+            elif path in self.variants:
+                job=self.variants[path]
+                result[q]='failed' if job.get('failed') else str(job.get('percent',0))+'%'
+        if 'audio' not in result:
+            result['audio']='failed'
+        return result
+
+    def request_variant(self,source,q):
+        # Entry points hold the room lock. Each quality owns its temporary file.
+        path=self.variant_path(source,q)
+        if not path or path.is_symlink():
+            return False
+        if path.is_file() or (path in self.variants and not self.variants[path].get('failed')):
+            return True
+        source_key=self.keys[source]
+        job=self.variants[path]=dict(quality=q,percent=0)
+        def build():
+            try:
+                with self.variant_locks[q]:
+                    if job.get('cancelled') or self.keys.get(source)!=source_key:
+                        raise InterruptedError
+                    if shutil.disk_usage(path.parent).free<3*GIB:
+                        raise OSError('cache full')
+                    if q=='audio':
+                        job.update(assigned='Ubuntu · CPU',mode='Converting audio')
+                        convert(source,path,job)
+                    else:
+                        try:
+                            dispatch(source,path,job)
+                        finally:
+                            # A worker may publish just as the room clock reaches the end.
+                            if job.get('discard'):
+                                self.remove_low_copy(path)
+            except Exception as exc:
+                job['failed']=True
+                if not isinstance(exc,InterruptedError):
+                    print('Quality preparation failed',q,type(exc).__name__,flush=True)
+            finally:
+                job['finished']=True
+        threading.Thread(target=build,daemon=True).start()
+        return True
+
+    def remove_low_copy(self,path):
+        if not path or path.parent!=self.cache or not re.fullmatch(r'[0-9a-f]{64}\.(480|720)\.mp4',path.name):
+            return False
+        try:
+            if path.is_symlink() or not path.is_file():
+                return False
+            path.unlink()
+            return True
+        except OSError:
+            print('Low resolution cleanup deferred',flush=True)
+            return False
+
+    def finish_low_copies(self,source):
+        removed=0
+        for q in ('480','720'):
+            path=self.variant_path(source,q)
+            job=self.variants.pop(path,None)
+            if job is not None:
+                job.update(discard=True,cancelled=True)
+            removed+=self.remove_low_copy(path)
+        return removed
+
+    def stop_variants(self):
+        for job in self.variants.values():
+            job['cancelled']=True
+        self.variants.clear()
+
+    def completed_cache(self,s):
+        """Shared retention policy for the dashboard and the cleanup pass."""
+        protected={path for _,path,_ in s.queue}
+        if s.active or (s.token and s.state!='ended'):
+            protected.add(s.path)
+        pending={src for _,src in self.pending}
+        played=dict(s.history.db.execute(
+            "SELECT source, updated FROM plays WHERE state='ended' AND updated IS NOT NULL "
+            'AND id IN (SELECT MAX(id) FROM plays GROUP BY source)'))
+        for name,ended in played.items():
+            src=Path(name)
+            base=self.keys.get(src)
+            if not base or src in pending or src in protected or base in protected:
+                continue
+            for q in ('audio','480','720'):
+                path=self.variant_path(src,q)
+                try:
+                    if path.is_file() and not path.is_symlink() and int(path.stat().st_mtime)<=ended:
+                        yield src,path,ended+(72*3600 if q=='audio' else 0),path.stat().st_size
+                except OSError:
+                    continue
+        for src,path in list(self.ready.items()):
+            if (src in pending or path in protected or path!=self.keys.get(src)
+                    or path.parent!=self.cache or not re.fullmatch(r'[a-f0-9]{64}\.mp4',path.name)
+                    or str(src) not in played):
+                continue
+            try:
+                stat=path.stat()
+                if path.is_symlink() or not path.is_file() or int(stat.st_mtime)>played[str(src)]:
+                    continue
+                yield src,path,played[str(src)]+72*3600,stat.st_size
+            except OSError:
+                continue
+
+    def expire_watched(self,s):
+        """Called under the session lock. Return seconds until the next check."""
+        if not self.cache or s.library.info['running'] or self.job.get('busy') or s.history.failed:
+            return 60
+
+
+        try:
+            candidates=list(self.completed_cache(s))
+        except sqlite3.Error:
+            s.monitor.event('Cache cleanup deferred because history is unavailable')
+            return 300
+        removed=errors=0
+        for src,path,due,_ in candidates:
+            if due>time.time():
+                continue
+            try:
+                path.unlink()
+            except OSError:
+                errors+=1
+                continue
+            if self.ready.get(src)==path:
+                del self.ready[src]
+            self.variants.pop(path,None)
+            removed+=1
+        if removed:
+            s.library.bump()
+            s.library.detail_revision+=1
+            s.monitor.event(f'Cleared {removed} expired playback copies')
+        if errors:
+            s.monitor.event(f'Could not clear {errors} expired conversions')
+        return 3600
+
     def status(self):
         data = {k:self.job[k] for k in ('busy','mode','percent','title','error','step','automatic') if k in self.job}
+        data['quality_waiting']=[j['quality'] for j in list(self.variants.values())
+                                 if not j.get('assigned') and not j.get('finished')]
+        data['quality_jobs']=[dict(quality=j['quality'],assigned=j['assigned'],
+            mode=j.get('mode','Preparing'),percent=j.get('percent',0))
+            for j in list(self.variants.values()) if j.get('assigned') and not j.get('finished')]
+        if self.ahead and not self.ahead['done'].is_set() and not self.ahead.get('promoted') and not self.ahead.get('cancelled'):
+            data['parallel_job']={k:self.ahead.get(k) for k in ('title','assigned','mode','percent')}
+        data['booth_load']=self.load.latest
         data['opening']=bool(self.job.get('opening'))
         data['failed']=list(self.failed)
         data['pending_id']=self.pending_id
         data['pending'] = [t for t,_ in self.pending]
-        data['workers']=[dict(name=m['name'],busy=bool(m.get('busy')),age=m['age'],
-                            roots=[r for r in ('movies','tv') if r in m['roots']]) for m in workers.available().values()]
+        data['workers']=[dict(name=m['name'],temp_free=workers.free_bytes(m.get('temp_free')),load=telemetry.clean(m.get('load'),telemetry.LOAD),busy=bool(m.get('busy')),age=m['age'],
+                            roots=[r for r in ('movies','smb','tv','smb-tv') if r in m['roots']]) for m in workers.available().values()]
         if data.get('busy') and data.get('mode')!='Waiting for next slot':
+            data['performance']=telemetry.clean(self.job.get('performance'),telemetry.PROGRESS)
+            data['space_skips']=self.job.get('space_skips',[])
+            data['retries']=self.job.get('retries',[])
             data['assigned']=self.job.get('assigned') or 'Ubuntu booth'
             data['fallback']=self.job.get('fallback')
             if data['fallback']:
@@ -195,17 +389,88 @@ class Preparation:
             return 400,'Prepare MKV titles before queuing. AVI is play/pause only.'
         elif (s.token and (not s.host_key or s.basic)) or len(s.queue)+len(paths)>50:
             return 409,'No managed party or queue capacity exceeded'
-        self.job = dict(busy=True,percent=0,mode='Checking files')
+        self.job = dict(busy=True,percent=0,mode='Checking files',manual=action!='batch')
         threading.Thread(target=self.work,args=(s,action,list(zip(titles,paths)),s.token),daemon=True).start()
         return 200,s.monitor.view(s)
+
+    def offer_next(self,s,owner,remaining=None):
+        # Reserve the first worker before offering one more title to the pool.
+        with s.lock:
+            if owner is not self.job or not owner.get('busy') or owner.get('cancelled'):
+                return
+            if self.ahead:
+                if self.ahead.get('cancelled') and self.ahead['done'].is_set():
+                    self.ahead={}
+                else:
+                    return
+            if remaining is None:
+                if not owner.get('automatic') or (s.token and len(s.queue)>=1):
+                    return
+                remaining=self.pending[0 if owner.get('opening') else 1:]
+            if not remaining or not workers.pool():
+                return
+            title,src=remaining[0]
+            dest=self.keys.get(src)
+            if not dest or src==owner.get('source') or src in self.ready:
+                return
+            task=self.ahead=dict(title=title,source=src,done=threading.Event(),
+                                 percent=0,mode='Checking media')
+        def build():
+            try:
+                if task.get('cancelled') or not src.is_file() or src.resolve()!=src:
+                    return
+                plan=inspect(src)
+                if src.suffix.lower()=='.mp4' and all(plan[1:]):
+                    return
+                if shutil.disk_usage(dest.parent).free<3*GIB:
+                    return
+                if dest.is_file() or workers.request(src,dest,task,mode=preparation_mode(plan)):
+                    with s.lock:
+                        if not task.get('cancelled') and self.keys.get(src)==dest:
+                            self.ready[src]=dest
+                            s.library.detail_revision+=1
+                            s.monitor.event('Prepared ahead · '+title)
+            except Exception as exc:
+                # The ordered queue retries through its normal fallback path.
+                if not task.get('cancelled'):
+                    with s.lock:
+                        s.monitor.event('Deferred preparation · '+title+' · '+type(exc).__name__)
+            finally:
+                task['done'].set()
+        threading.Thread(target=build,daemon=True,name='prepare-ahead').start()
+
+    def begin_item(self,s,p,remaining=None):
+        owner=self.job
+        with s.lock:
+            owner['source']=p
+            owner['on_assignment']=lambda:self.offer_next(s,owner,remaining)
+            task=self.ahead
+            if not task:
+                return
+            if task['source']!=p:
+                task['cancelled']=True
+            task['promoted']=True
+        # Only this thread advances playback, even when the second Mac wins.
+        while not task['done'].wait(.2):
+            if owner.get('cancelled'):
+                task['cancelled']=True
+            owner.update({k:task[k] for k in ('assigned','percent','mode','performance') if k in task})
+        with s.lock:
+            if self.ahead is task:
+                self.ahead={}
+            if owner.get('cancelled'):
+                raise InterruptedError
 
     def work(self,s,action,items,token):
         try:
             batch = []
             for i,(title,p) in enumerate(items,1):
-                self.job.update(started=time.monotonic(),assigned=None,fallback=None,mode='Checking media',title=title,step=f'{i}/{len(items)}',percent=0)
+                self.job.update(started=time.monotonic(),performance={},retries=[],space_skips=[],assigned=None,fallback=None,mode='Checking media',title=title,step=f'{i}/{len(items)}',percent=0)
+                if action!='batch':
+                    self.begin_item(s,p,items[i:i+1])
                 if not p.is_file() or p.resolve()!=p:
                     raise ValueError
+                s.metadata.prepare(p)
                 s.captions.prepare(p)
                 if action=='prepare-selection':
                     result=self.resolve(p)
@@ -218,7 +483,8 @@ class Preparation:
                 elif action=='prepare':
                     if shutil.disk_usage(self.cache).free < 3*GIB:
                         raise OSError
-                    dispatch(p,self.keys[p],self.job)
+                    if p not in self.ready or not self.ready[p].is_file():
+                        dispatch(p,self.keys[p],self.job)
                     with s.lock:
                         self.ready[p]=self.keys[p]
                         s.library.bump()
@@ -243,18 +509,29 @@ class Preparation:
             if action=='prepare-selection':
                 with s.lock:
                     self.failed.add(title)
-            self.job['error']='Job failed. Check media, free space and active party.'
+            reason=type(exc).__name__
+            if isinstance(exc,OSError):
+                if str(exc) in ('Insufficient cache','cache full') or not exc.args:
+                    reason='Less than 3 GiB free in the media cache'
+                elif exc.errno:
+                    reason=os.strerror(exc.errno)
+            self.job['error']='Job failed · '+reason
             with s.lock:
-                s.monitor.event('Media job failed · '+type(exc).__name__)
+                s.monitor.event('Media job failed · '+title+' · '+reason)
         finally:
-            self.job['busy']=False
+            with s.lock:
+                self.job['busy']=False
+                if self.pending:
+                    self.start_queue(s)
 
     def remove_pending(self,index,revision):
         if revision!=self.pending_id or type(index) is not int or not 0<=index<len(self.pending):
             return False
-        self.pending.pop(index)
+        _,removed=self.pending.pop(index)
+        if self.ahead.get('source')==removed:
+            self.ahead['cancelled']=True
         self.pending_id=uuid.uuid4().hex
-        if index==0 and not self.job.get('opening'):
+        if index==0 and self.job.get('automatic') and not self.job.get('opening'):
             self.resume_at=0
             self.job.update(cancelled=True,skip=True)
             proc=self.job.get('process')
@@ -263,6 +540,8 @@ class Preparation:
         return True
 
     def cancel(self):
+        if self.job.get('automatic') and self.ahead:
+            self.ahead['cancelled']=True
         self.job.pop('skip',None)
         self.pending_id=uuid.uuid4().hex
         self.pending.clear()
@@ -274,12 +553,16 @@ class Preparation:
 
     def select(self,s,indices,play,resume=False):
         lib=s.library
-        if lib.info['running'] or (self.job.get('busy') and
-                (not self.job.get('automatic') or self.job.get('cancelled'))):
+        busy = self.job.get('busy')
+        manual = busy and self.job.get('manual')
+        if lib.info['running'] or (busy and
+                (not (manual or self.job.get('automatic')) or self.job.get('cancelled'))):
             return 409,'Wait for the current job'
         if not lib.records or not isinstance(indices,list) or not 1<=len(indices)<=1000 or not all(
                 type(i) is int and 0<=i<len(lib.records) for i in indices):
             return 400,'Select 1–1000 titles'
+        if play and not s.token and (manual or self.pending) and len(indices)==1:
+            return self.play_ready(s,lib.records[indices[0]]['title'],resume)
         if play != (not s.token and not self.pending) or (s.token and not s.host_key):
             return 409,'Session changed. Refresh the console.'
         if len(self.pending)+len(s.queue)+len(indices)>1000:
@@ -306,9 +589,38 @@ class Preparation:
             self.pending.append((title,s.catalog[title]))
         self.pending_id=uuid.uuid4().hex
         if not self.job.get('busy'):
-            self.job=dict(automatic=True,busy=True,mode='Checking media',percent=0)
-            self.worker=threading.Thread(target=self.run_queue,args=(s,),daemon=True)
-            self.worker.start()
+            self.start_queue(s)
+        elif self.job.get('automatic') and self.job.get('assigned'):
+            self.offer_next(s,self.job)
+        return 200,s.monitor.view(s)
+
+    def start_queue(self,s):
+        self.job=dict(automatic=True,busy=True,mode='Checking media',percent=0)
+        self.worker=threading.Thread(target=self.run_queue,args=(s,),daemon=True)
+        self.worker.start()
+
+    def play_ready(self,s,title,resume):
+        # Called under the session lock. Never dispatch a second conversion
+        # or replace the job that owns the pending queue.
+        source=s.catalog[title]
+        if any(p==source for _,p in self.pending):
+            return 409,'Already queued. Choose a different ready title.'
+        path=self.ready.get(source,source)
+        try:
+            playable=(path.suffix.lower()=='.mp4' and path.is_file() and
+                      (path!=source or s.library.details.get(source,{}).get('requirement')=='Ready'
+                       or all(inspect(source)[1:])))
+        except (OSError,ValueError,KeyError,StopIteration,subprocess.SubprocessError):
+            return 409,'Unable to check this title. Try another ready title.'
+        if not playable:
+            return 409,'This title needs preparation. Choose a ready title or wait for conversion.'
+        saved=s.history.progress().get(str(source)) if resume else None
+        code,result=s.command('stream',title=title,party=True)
+        if code!=200:
+            return code,result
+        if saved and not saved['ended'] and 0<saved['position']<s.duration:
+            s.offset=saved['position']
+        s.control('resume')
         return 200,s.monitor.view(s)
 
     def start_opening(self,s,title,p,plan,dest):
@@ -396,11 +708,13 @@ class Preparation:
                 if waiting:
                     self.job.update(title=title,mode='Waiting for next slot',percent=0)
                 else:
-                    self.job.update(started=time.monotonic(),assigned=None,fallback=None,title=title,percent=0,mode='Checking media')
+                    self.job.update(started=time.monotonic(),performance={},retries=[],space_skips=[],assigned=None,fallback=None,title=title,percent=0,mode='Checking media')
             if waiting:
                 time.sleep(.5)
                 continue
             try:
+                self.begin_item(s,p)
+                s.metadata.prepare(p)
                 s.captions.prepare(p)
                 path=self.resolve(p) if s.token else self.resolve(p,(s,title))
                 duration=engine.duration(path)

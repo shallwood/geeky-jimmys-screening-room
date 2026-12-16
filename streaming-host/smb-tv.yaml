@@ -1,0 +1,18 @@
+services:
+  screening-stream:
+    environment:
+      SMB_TV_ROOT: /smb-tv
+    volumes:
+      - type: bind
+        source: ${SMB_TV_DIR:?set SMB_TV_DIR}
+        target: /smb-tv
+        read_only: true
+        bind:
+          create_host_path: false
+  caption-writer:
+    volumes:
+      - type: bind
+        source: ${SMB_TV_DIR:?set SMB_TV_DIR}
+        target: /smb-tv
+        bind:
+          create_host_path: false

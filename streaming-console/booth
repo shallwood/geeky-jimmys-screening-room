@@ -1,6 +1,20 @@
 #!/bin/sh
 set -eu
+show_key=no
+if [ -t 1 ] && [ "${1:-}" = up ]; then
+  case " $* " in
+    *" --build "*) show_key=yes ;;
+  esac
+fi
 cd "$(dirname "$0")/../streaming-host"
+if [ "${1:-}" = clean-titles ]; then
+  shift
+  sh ../streaming-console/booth exec -T screening-stream python -B clean_titles.py history "$@"
+  exec sh ../streaming-console/booth exec -T caption-writer python -B clean_titles.py nfo "$@"
+fi
+if [ "${1:-}" = worker-pair ] || [ "${1:-}" = worker-revoke ]; then
+  set -- exec -T screening-stream python -B worker_https.py "${1#worker-}" "${2:?supply worker name}"
+fi
 if [ "${1:-}" = gpu-test ]; then
   set -- exec -T screening-stream python -B -c 'import os,prepare,sys
 d=os.getenv("BOOTH_VAAPI")
@@ -8,17 +22,94 @@ ok=bool(d and prepare.gpu_test(d))
 print("Intel VA-API H.264 test passed" if ok else "GPU unavailable or test failed")
 sys.exit(0 if ok else 1)'
 fi
+if [ "${1:-}" = disk-usage ]; then
+  cid=$(sh ../streaming-console/booth ps -aq screening-stream)
+  docker_root=$(docker info --format '{{.DockerRootDir}}')
+  df -h / /mnt/storage "$docker_root"
+  df -i /
+  if [ -n "$cid" ]; then
+    dir=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/booth-cache"}}{{.Source}}{{end}}{{end}}' "$cid")
+    if [ -n "$dir" ] && [ -d "$dir" ]; then
+      echo 'Booth volume including prepared video and HTTPS workspace'
+      df -h "$dir"
+      du -xh --max-depth=1 "$dir" | sort -h | tail -10
+      find "$dir" -maxdepth 1 -type f -name '*.mp4' -printf '%s\n' | awk '{sum+=$1}END{printf "%d MP4 files, %.2f GiB total\n",NR,sum/1073741824}'
+    fi
+  fi
+  echo 'Docker disk usage'
+  docker system df
+  echo 'Logs and container storage'
+  du -xsh /var/log "$docker_root/containers"
+  exit
+fi
+if [ "${1:-}" = migrate-cache ]; then
+  exec sh ../streaming-console/migrate-cache.sh
+fi
+if grep -qs '^BOOTH_STORAGE_CACHE=1$' .env; then
+  set -- -f storage-cache.yaml "$@"
+fi
+if [ -n "${WORKER_IP:-}" ] || grep -q '^WORKER_IP=.' .env; then
+  set -- -f worker-https.yaml "$@"
+fi
+if [ -z "${SMB_MOVIES_DIR:-}" ]; then
+  for candidate in /mnt/media/smb/movies /mnt/media/smb/Movies; do
+    if [ -d "$candidate" ] && [ ! "$candidate" -ef /mnt/media/wd/movies ]; then
+      SMB_MOVIES_DIR=$candidate
+      break
+    fi
+  done
+fi
 if [ -n "${SMB_MOVIES_DIR:-}" ] && [ "$SMB_MOVIES_DIR" != off ]; then
   export SMB_MOVIES_DIR
   set -- -f smb-movies.yaml "$@"
 fi
+if [ -z "${TV_DIR:-}" ]; then
+  for candidate in /mnt/media/wd/tv /mnt/media/wd/TV; do
+    if [ -d "$candidate" ]; then TV_DIR=$candidate; break; fi
+  done
+fi
 if [ -n "${TV_DIR:-}" ]; then
   export TV_DIR
   set -- -f tv.yaml "$@"
+fi
+if [ -z "${SMB_TV_DIR:-}" ] && ! grep -q '^SMB_TV_DIR=.' .env; then
+  for candidate in /mnt/media/smb/tv /mnt/media/smb/TV /mnt/media/smb/Tv; do
+    if [ -d "$candidate" ] && [ ! "$candidate" -ef "${TV_DIR:-/tv}" ] && [ ! "$candidate" -ef "${SMB_MOVIES_DIR:-/smb-movies}" ]; then
+      SMB_TV_DIR=$candidate
+      break
+    fi
+  done
+fi
+if [ -n "${SMB_TV_DIR:-}" ]; then export SMB_TV_DIR; fi
+if [ -n "${SMB_TV_DIR:-}" ] || grep -q '^SMB_TV_DIR=.' .env; then
+  set -- -f smb-tv.yaml "$@"
 fi
 if [ "${BOOTH_GPU:-auto}" != off ] && [ -c /dev/dri/renderD128 ]; then
   BOOTH_RENDER_GID=$(stat -c %g /dev/dri/renderD128)
   export BOOTH_RENDER_GID
   set -- -f intel.yaml "$@"
 fi
-exec docker compose -f compose.yaml -f ../streaming-console/compose.yaml "$@"
+secrets=/etc/screening-room/secrets.env
+if [ -f "$secrets" ]; then
+  if [ ! -r "$secrets" ]; then
+    echo "Cannot read $secrets. Run sudo sh booth with the same arguments." >&2
+    exit 1
+  fi
+  set -- --env-file .env --env-file "$secrets" "$@"
+fi
+if [ "${BOOTH_WRITE_NFO:-1}" = 1 ] || [ -n "${OPENSUBTITLES_API_KEY:-}" ] || grep -qs '^OPENSUBTITLES_API_KEY=.' "$secrets" .env || [ -n "${SUBTITLE_PROVIDER:-}" ] || grep -q '^SUBTITLE_PROVIDER=.' .env; then
+  set -- --profile captions "$@"
+fi
+if [ "$show_key" = no ]; then
+  exec docker compose -f compose.yaml -f ../streaming-console/compose.yaml "$@"
+fi
+docker compose -f compose.yaml -f ../streaming-console/compose.yaml "$@"
+# Use the same Compose configuration and allow time for console startup.
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+  if login_key=$(sh ../streaming-console/booth exec -T screening-console cat /tmp/login-key 2>/dev/null) && [ -n "$login_key" ]; then
+    printf '\nConsole login key\n%s\n' "$login_key"
+    exit 0
+  fi
+  sleep 1
+done
+echo 'Key unavailable. Retry with sudo sh booth exec -T screening-console cat /tmp/login-key' >&2

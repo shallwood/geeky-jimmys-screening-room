@@ -2,6 +2,16 @@
 
 A self-hosted watch party for your own media. One booth keeps time. Each guest can pause locally and rejoin the shared position. The management console scans movies and TV, prepares compatible files, manages a queue and reports playback activity.
 
+## Project folders
+
+| Folder | Purpose |
+| --- | --- |
+| [streaming-host](streaming-host/) | Digital projection booth, media preparation and playback |
+| [streaming-console](streaming-console/) | Management console and Compose launcher |
+| [remote-worker](remote-worker/) | Standalone macOS conversion worker, including installer and shared modules |
+
+See [HTTPS worker setup](streaming-host/HTTPS-WORKERS.md) to pair each Mac. The Mac only needs the remote-worker directory for HTTPS operation.
+
 ## Install on Linux
 
 Use a recent Docker Engine with Compose v2 or newer, a reverse proxy on the same host and two HTTPS origins. Start with a small H.264/AAC MP4 you have permission to share. No movies, keys or subtitles are included.
@@ -33,11 +43,11 @@ The key initializer exits after creating certificates. Sign in to the management
 
 Stop clears playback and the queue. End Session also revokes room access. Room credentials and playback history persist in the booth-cache volume. Protect it and its backups. Rebuilding interrupts playback. Use Play history to resume. Avoid down -v unless intentionally deleting persistent data. Monitor disk space for prepared media. Troubleshoot with sh booth logs --tail 50 screening-stream and sh booth ps -a. Never publish raw logs.
 
-Optional Mac conversion workers require Python 3.11+, FFmpeg and a trusted writable shared job directory. Mount the same media trees read-only. Run python3 -B streaming-host/mac_worker.py --movies /Volumes/Movies --tv /Volumes/TV --spool /Volumes/Storage/streaming-workers with your actual paths. Review the Homebrew installation prompt before proceeding. For two movie shares, set PRIMARY_NAS and SECONDARY_NAS to the respective short SMB server names and use the default movie path.
+Optional Mac workers use Python 3.11+ and FFmpeg. For the alternative SMB workflow, provide a trusted writable shared job directory. Mount the same media trees read-only. Run python3 -B streaming-host/mac_worker.py --movies /Volumes/Movies --tv /Volumes/TV --spool /Volumes/Storage/streaming-workers with your actual paths. Review the Homebrew installation prompt before proceeding. For two movie shares, set PRIMARY_NAS and SECONDARY_NAS to the respective short SMB server names and use the default movie path.
 
 ## Architecture
 
-The browser console forwards same-origin authenticated commands over mutual TLS to the booth. The booth holds a monotonic playback clock and serves media over HTTP range requests behind the HTTPS proxy. The player follows the clock with periodic status requests. FFprobe checks compatibility. FFmpeg copies compatible tracks or converts them on the booth or an available worker. Workers use a shared directory for assignments and return files. Treat everyone with write access to that directory as trusted.
+The browser console forwards same-origin authenticated commands over mutual TLS to the booth. The booth holds a monotonic playback clock and serves media over HTTP range requests behind the HTTPS proxy. The player follows the clock with periodic status requests. FFprobe checks compatibility. FFmpeg copies compatible tracks or converts them on the booth or an available worker. Workers can transfer files over paired LAN HTTPS or use a shared job directory. Treat everyone with write access to that directory as trusted.
 
 Only share media you have the rights to distribute. Anyone with a valid link or room code can join. The console shows temporary guest numbers, connection times and playback status. A reverse proxy may record network addresses. This beta does not include DRM or per-guest authentication.
 

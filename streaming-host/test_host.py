@@ -13,7 +13,7 @@ import engine
 from screening import Handler, Session
 
 
-def request(session, path, method="GET", management=False, body=b"", key="", byte_range="", location=False, subtitle=False):
+def request(session, path, method="GET", management=False, body=b"", key="", byte_range="", location=False, subtitle=False, quality=False, viewer=""):
     client, peer = socket.socketpair()
     server = SimpleNamespace(session=session, management=management)
 
@@ -26,6 +26,10 @@ def request(session, path, method="GET", management=False, body=b"", key="", byt
     with client:
         client.settimeout(10)
         extra = f"Range: bytes={byte_range}\r\n" if byte_range else ""
+        if viewer:
+            extra += f"X-Guest: {viewer}\r\nX-Playback: Playing\r\nX-Video-Height: 720\r\n"
+        if quality:
+            extra += "X-Quality: 1\r\n"
         if subtitle:
             extra += "X-Subtitle: 1\r\n"
         client.sendall((f"{method} {path} HTTP/1.0\r\nAuthorization: Bearer {key}\r\n"
@@ -71,7 +75,7 @@ class Host(unittest.TestCase):
                     playlist = request(s, watch.replace("watch", "play.m3u"))[1]
                     self.assertEqual(playlist.decode().splitlines()[1], links["vlc"])
                     status_path = watch.replace("watch", "status")
-                    self.assertEqual(json.loads(request(s, status_path)[1]), {"active_requests": 0})
+                    self.assertEqual(json.loads(request(s, status_path)[1])["active_requests"], 0)
                     link = watch.replace("watch", "movie.mp4")
                 status, data = request(s, link)
                 self.assertEqual(status, 200)
@@ -240,3 +244,21 @@ class Host(unittest.TestCase):
             self.assertFalse(s.room)
             self.assertEqual(request(s,base+'watch')[0],404)
             self.assertNotEqual(s.command('stream','Clip',party=True)[1]['guest'],link)
+
+    def test_guest_app(self):
+        s=Session('Clip',Path('test-media/sample.mp4'),'https://example.invalid')
+        for method in ('GET','HEAD'):
+            self.assertEqual(request(s,'/?ignored=123',method,location=True),(302,'/join'))
+        self.assertEqual(request(s,'/',management=True)[0],404)
+        self.assertEqual(request(s,'/manifest.webmanifest',management=True)[0],404)
+        self.assertEqual(request(s,'/','POST')[0],404)
+        self.assertIn(b'manifest.webmanifest',request(s,'/join')[1])
+        manifest=json.loads(request(s,'/manifest.webmanifest')[1])
+        self.assertEqual(manifest['start_url'],'/join')
+        self.assertEqual(manifest['display'],'standalone')
+        for n in (180,192,512):
+            code,data=request(s,f'/app-{n}.png')
+            self.assertEqual(code,200)
+            self.assertEqual(int.from_bytes(data[16:20],'big'),n)
+        for path in ('/sw.js','/install.js'):
+            self.assertEqual(request(s,path)[0],200)

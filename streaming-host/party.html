@@ -1,27 +1,95 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <title>Screening Room • Watch party</title>
 <style>
-:root{color-scheme:dark;font:16px system-ui;background:#101016;color:#f4f2ff}
-main{max-width:1120px;margin:auto;padding:3vw}
-header,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:16px 0}
-header{justify-content:space-between;color:#c4acf9;font-weight:600}
-video{display:block;background:black;width:100%;max-height:74vh;aspect-ratio:16/9;border-radius:12px}
-button{font:600 16px system-ui;color:white;background:#39344e;border:none;padding:12px 18px;border-radius:9px;cursor:pointer}
-#global,#personal{background:#7145d8}
-button:disabled{opacity:.55;cursor:default}
-output{font-variant-numeric:tabular-nums}
-p{color:#c5c0d4}
+:root{color-scheme:dark;font:16px system-ui;background:#050b16;color:#edf5ff}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:radial-gradient(ellipse at 50% 0,#132c4c,transparent 70%);min-height:100vh}
+main{max-width:1136px;margin:auto;padding:clamp(12px,3vw,32px)}
+header,nav,.tools,.qhead{display:flex;align-items:center;gap:10px}
+header{margin-bottom:16px}
+#brand{width:48px;height:58px;object-fit:contain;border-radius:6px}
+#role{flex:1;font-size:clamp(17px,2vw,24px);font-weight:650;overflow-wrap:anywhere}
+#role:before{content:'SCREENING ROOM  /  HOST';display:block;color:#86c5ff;font:700 11px system-ui;letter-spacing:.14em;margin-bottom:4px}
+.guest #role:before{content:'SCREENING ROOM'}
+output,small,#message,#queueMessage{font-size:14px;color:#b6ceea;font-variant-numeric:tabular-nums}
+.stage{position:relative;overflow:hidden;border-radius:16px;box-shadow:0 0 0 1px #294568;background:#000}
+video{display:block;width:100%;max-height:74vh;aspect-ratio:16/9;object-fit:contain}
+nav{position:absolute;inset:auto 0 0;padding:44px 16px 14px;background:linear-gradient(transparent,#000d);gap:6px}
+button,select,input{font:600 15px system-ui;color:inherit;background:#12253d;border:1px solid #345174;border-radius:10px;padding:11px;min-width:0}
+button{cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+button:enabled:hover{background:#274464}
+:focus-visible{outline:3px solid #91ccff;outline-offset:2px}
+nav button,.tools button{width:44px;height:44px;display:grid;place-items:center;padding:0;font-size:20px}
+nav button{background:#081426bf;border-color:#ffffff24;border-radius:50%}
+nav svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#global,#personal{background:#1763cb}
+#global:not([hidden]) + #personal{background:#087a43;border-color:#48d891;color:white}
+#global:not([hidden]) + #personal:enabled:hover{background:#09844a}
+.spacer{flex:1}
+#trackbar{display:flex;align-items:center;gap:10px;min-height:42px;font:600 13px system-ui;font-variant-numeric:tabular-nums;color:#dceeff}
+#timeline,#seek{flex:1;min-width:0;width:100%;margin:0;accent-color:#48aaff}
+#timeline{height:8px;appearance:none;border:0;border-radius:8px;overflow:hidden;background:#43546b}
+#timeline::-webkit-progress-bar{background:#43546b}
+#timeline::-webkit-progress-value{background:#48aaff}
+#timeline::-moz-progress-bar{background:#48aaff}
+#seek{height:36px;padding:0;background:transparent;border:0;cursor:pointer;touch-action:pan-y}
+#trackbar{position:absolute;left:0;right:0;bottom:58px;padding:12px 16px 0;background:linear-gradient(transparent,#000c);text-shadow:0 1px 4px black;transition:opacity .2s}
+#clock{position:absolute;bottom:104px;left:50%;transform:translateX(-50%);width:max-content;max-width:90%;text-align:center;background:#081426eb;border-radius:8px;color:white;padding:5px 10px;pointer-events:none}
+.cinema #trackbar{bottom:calc(62px + env(safe-area-inset-bottom))}
+.cinema #clock{bottom:calc(110px + env(safe-area-inset-bottom))}
+.quiet #trackbar{opacity:0;pointer-events:none}
+.cinema #volumeBox{bottom:calc(112px + env(safe-area-inset-bottom))}
+nav{z-index:2;padding-top:0;background:#000c}
+#trackbar{z-index:1}
+.cinema #message{max-width:42%;text-align:center}
+#message{margin:10px 0 18px}
+#volumeBox{position:absolute;bottom:104px;z-index:3;right:14px;background:#0d2039;padding:12px;border-radius:12px;border:1px solid #385172}
+#volume{display:block;width:150px;padding:5px;accent-color:#48aaff}
+#captions.on{color:#76c4ff;border-color:currentColor}
 main.cinema{position:fixed;inset:0;z-index:10;width:100%;height:100%;max-width:none;margin:0;padding:0;background:black;overflow:hidden}
-.cinema video{width:100%;height:100%;max-height:none;aspect-ratio:auto;object-fit:contain;border-radius:0}
-.cinema header,.cinema #queuePanel{display:none}
-.cinema nav{position:absolute;bottom:0;left:0;right:0;justify-content:center;margin:0;padding:20px 8px;padding-bottom:max(20px,env(safe-area-inset-bottom));background:linear-gradient(transparent,#000c)}
-.cinema #message{position:absolute;top:0;left:0;right:0;margin:0;padding:12px;text-align:center;color:white;background:#0009;pointer-events:none}
-.cinema.quiet{cursor:none}
-.cinema.quiet nav,.cinema.quiet #message{opacity:0;pointer-events:none}
+.cinema .stage,.cinema video{height:100%;max-height:none;border-radius:0}
+.cinema header{position:absolute;inset:0 0 auto;z-index:1;background:linear-gradient(#000e,transparent);padding: max(14px,env(safe-area-inset-top)) 20px 38px;pointer-events:none}
+.cinema nav{padding-bottom:max(18px,env(safe-area-inset-bottom))}
+.cinema #queuePanel,.cinema #theater{display:none}
+main.windowed{height:100dvh}
+main:not(.cinema){padding-inline:max(clamp(12px,3vw,32px),env(safe-area-inset-left),env(safe-area-inset-right))}
+.cinema nav,.cinema header,.cinema #trackbar{padding-left:max(12px,env(safe-area-inset-left));padding-right:max(12px,env(safe-area-inset-right))}
+@media(max-height:480px){.cinema #message{display:none}.cinema header{padding-block:8px 12px}.cinema #brand{height:40px;width:34px}}
+.cinema #message{position:absolute;bottom:0;left:50%;transform:translateX(-50%);pointer-events:none;margin-bottom:30px}
+nav,header,#message{transition:opacity .2s}
+.quiet{cursor:none}
+.quiet nav,.cinema.quiet header,.cinema.quiet #message{opacity:0;pointer-events:none}
+#queuePanel{background:#0c182a;border:1px solid #263f5d;border-radius:16px;padding:16px}
+.qhead{justify-content:space-between;flex-wrap:wrap}
+h2{font-size:18px;margin:0}
+.tools{margin:14px 0;flex-wrap:wrap}
+.tools input,.tools select{flex:1 1 200px;font-weight:400}
+#scan{color:#9bd2ff;font-size:13px}
+#queueAdd{color:#64e7a4;background:#0d392d}
+#queueNext{color:#79c2ff;background:#112f58;font-size:25px}
+.scroll{max-height:474px;overflow:auto;border:1px solid #253e5b;border-radius:10px}
+table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:left;font-size:14px}
+th,td{padding:0 10px;height:44px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid #1b314a}
+th{height:34px;position:sticky;top:0;color:#adc7e1;background:#13263f;font-size:12px}
+th:first-child{width:44px}th:nth-child(3){width:164px}th:last-child{width:58px}
+td:first-child{color:#91acc9}
+td button{height:32px;width:32px;padding:0;border:none;color:#ff737e;background:#431e2a;font-size:18px}
+.ready{color:#62db9c}.pending{color:#ffd38a}.working{color:#73bdff}.failed{color:#ff818b}
+#queueMessage:empty{display:none}
+@media(max-width:650px){
+ header{flex-wrap:wrap;gap:6px}output{width:100%;font-size:12px}
+ nav{padding:0 6px 6px;gap:4px}nav button{width:36px;height:36px}nav svg{width:19px;height:19px}
+ #queuePanel{padding:9px}.tools{gap:6px}.tools input{flex-basis:100%}.tools select{flex:1 1 110px}
+ th,td{padding:0 4px;font-size:12px}th:first-child{width:26px}th:nth-child(3){width:100px}th:last-child{width:40px}
+ #trackbar{gap:6px;font-size:12px;bottom:42px;padding:6px 8px 0}.cinema #trackbar{bottom:calc(54px + env(safe-area-inset-bottom))}
+ #volumeBox{bottom:86px}.cinema #message{display:none}
+}
 #privacy{box-sizing:border-box;width:90%;max-width:24rem;padding:24px;border:1px solid #365780;border-radius:16px;background:#101e33;color:#eff6ff;text-align:center}
 #privacy::backdrop{background:#030914d9}
 #privacy h1{margin:0;font-size:1.3rem}
@@ -36,6 +104,8 @@ main.cinema{position:fixed;inset:0;z-index:10;width:100%;height:100%;max-width:n
 #captionBox button,#captions{background:#1763cb}
 #captionBox[hidden]{display:none}
 #captionBox.fallback{display:block;position:fixed;top:12%;z-index:20}
+#quality{pointer-events:auto;font-size:13px;padding:7px;max-width:32vw}
+.cinema.quiet #quality{pointer-events:none}
 </style>
 <dialog id="privacy" hidden aria-labelledby="privacyTitle" aria-describedby="privacyText">
 <h1 id="privacyTitle">Your name stays private</h1>
@@ -43,16 +113,30 @@ main.cinema{position:fixed;inset:0;z-index:10;width:100%;height:100%;max-width:n
 <button id="enterRoom" autofocus>Continue</button>
 </dialog>
 <main>
-<header><span id="role">Screening Room</span><output id="clock">Connecting…</output></header>
-<video playsinline preload="metadata"></video>
-<nav>
+<header><img id="brand" alt="" hidden><span id="role">Screening Room</span><select id="quality" aria-label="Playback quality">
+<option value="auto">Auto</option><option value="high">High</option>
+<option value="720">720p</option><option value="480">480p</option>
+<option value="audio">Audio only</option></select><button id="theater" hidden title="Fill the page with room controls">Theater</button></header>
+<div class="stage"><video playsinline preload="metadata"></video>
+<nav aria-label="Playback controls">
 <button id="global" hidden disabled>Play for everyone</button>
 <button id="personal" disabled>Join live</button>
-<button id="share" hidden>Copy guest link</button>
+<span class="spacer"></span><button id="share" hidden>Copy guest link</button>
 <button id="mute">Mute</button>
+<button id="volumeToggle" aria-expanded="false" aria-controls="volumeBox"></button>
+<div id="volumeBox" hidden><label>Volume<input type="range" id="volume" min="0" max="1" step=".01" value="1"></label></div>
 <button id="captions" disabled>Subtitles</button>
 <button id="full">Full screen</button>
 </nav>
+<div id="trackbar" hidden>
+<span id="elapsed" aria-label="Elapsed"></span>
+<progress id="timeline" aria-label="Room playback progress"></progress>
+<input id="seek" hidden type="range" min="0" step="0.1" value="0" aria-label="Seek for everyone" title="Seek for everyone">
+<span id="remaining" aria-label="Time remaining"></span>
+</div>
+<output id="clock" hidden></output>
+</div>
+
 <dialog id="captionBox" hidden aria-label="Subtitles">
 <label>Subtitles<select id="captionChoice"></select></label>
 <label id="otherLabel" hidden>Get another language<select id="otherChoice"></select></label>
@@ -61,19 +145,27 @@ main.cinema{position:fixed;inset:0;z-index:10;width:100%;height:100%;max-width:n
 </dialog>
 <p role="status" id="message">Checking the host clock…</p>
 <section id="queuePanel" hidden>
-  <h2>Up next</h2>
-  <label for="queueTitle">Title</label>
-  <select id="queueTitle"></select>
-  <button id="queueAdd">Add to queue</button>
-  <button id="queueNext">Play next now</button>
-  <ol id="queueEntries"></ol>
+  <div class="qhead"><h2>Up next <small id="count"></small></h2><button id="scan" title="Scan for new content">↻ Scan for new content</button></div>
+  <div class="tools">
+    <label><input type="checkbox" id="fresh"> New only</label>
+    <input type="search" id="search" placeholder="Search library to add content" aria-label="Search library to add content">
+    <select id="queueTitle" aria-label="Matching titles"></select>
+    <button id="queueAdd" title="Add to queue" aria-label="Add to queue" disabled>✚</button>
+    <button id="queueNext" title="Play next now · skip current title" aria-label="Play next now" disabled>➜</button>
+  </div>
   <p id="queueMessage" role="status"></p>
+  <div class="scroll" tabindex="0" aria-label="Playback queue"><table><thead><tr><th>#</th><th>Title</th><th>Status</th><th>Action</th></tr></thead><tbody id="queueEntries"></tbody></table></div>
 </section>
 </main>
 <script>
 const byId = id => document.getElementById(id);
 const v = document.querySelector('video');
 const hostKey = new URLSearchParams(location.hash.slice(1)).get('host');
+if(!hostKey){
+  document.body.classList.add('guest');
+  byId('brand').src='/app-180.png';
+  byId('brand').hidden=false;
+}
 const globalButton = byId('global'), personal = byId('personal');
 const message = byId('message');
 byId('role').textContent = hostKey ? 'Host · Watch party' : 'Guest · Watch party';
@@ -84,20 +176,117 @@ byId('share').onclick = async () => {
   guest.hash = '';
   try {
     await navigator.clipboard.writeText(guest.href);
-    byId('share').textContent = 'Guest link copied';
+    icon(byId('share'),'share','Guest link copied');
   } catch {
     window.prompt('Copy guest link', guest.href);
   }
 };
 let state = 'waiting', position = 0, stamp = 0, held = false, blocked = false;
 let generation = 0, busy = false, pending = false, closed = false;
-let waitingForMedia=false;
+let seekWarning="", warningUntil=0;
+let waitingForMedia=false, duration=0, seekRevision=null, dragging=null;
+const slider=byId('seek'), progress=byId('timeline');
+slider.hidden=!hostKey;
+progress.hidden=!!hostKey;
+const clock=seconds=>new Date(Math.max(0,seconds)*1000).toISOString().slice(11,19);
+function drawTime(){
+  const bar=byId('trackbar');
+  bar.hidden=closed||!duration||state==='lobby'||state==='waiting';
+  const warning=performance.now()<warningUntil;
+  byId('clock').hidden=bar.hidden||(!warning&&dragging===null);
+  if(bar.hidden){dragging=null;return;}
+  const live=Math.min(duration,waitingForMedia?position:target());
+  const t=dragging===null?live:Number(slider.value);
+  progress.max=duration;
+  progress.value=live;
+  slider.disabled=busy;
+  if(dragging===null){
+    slider.max=Math.max(0,duration-.1);
+    slider.value=live;
+  }
+  slider.setAttribute('aria-valuetext',clock(t)+' of '+clock(duration));
+  byId('elapsed').textContent=(held?'Room ':'')+clock(t);
+  byId('remaining').textContent='−'+clock(Math.ceil(duration-t));
+  if(!byId('clock').hidden)byId('clock').textContent=warning?seekWarning:'Seek to '+clock(t)+' / '+clock(duration);
+}
+slider.oninput=()=>{if(dragging===null)dragging=revision;revealControls();drawTime();};
+slider.onpointercancel=slider.onblur=()=>{dragging=null;drawTime();};
+slider.onchange=()=>{
+  const rev=dragging, seconds=Number(slider.value);
+  dragging=null;
+  revealControls();
+  if(hostKey&&rev!==null&&rev===revision&&!busy)sync('seek',{position:seconds,revision:rev});
+  else drawTime();
+};
+setInterval(drawTime,250);
 let revision = null, queueRevision = -1, queueBusy = false;
 const select = byId('queueTitle'), entries = byId('queueEntries');
 let catalogueVersion = '';
+let titles=[],fresh=new Set(),tableKey='',scanRequested=false;
+function filterTitles(){
+  const terms=byId('search').value.toLowerCase().trim().split(/\s+/);
+  const matches=titles.filter((t,i)=>(!byId('fresh').checked||fresh.has(i))&&terms.every(term=>t.toLowerCase().includes(term)));
+  const previous=select.value;
+  select.replaceChildren(...matches.map(t=>new Option(t,t)));
+  if(!matches.length)select.add(new Option('No matching titles',''));
+  else if([...select.options].some(o=>o.value===previous))select.value=previous;
+  byId('queueAdd').disabled=!select.value;
+}
+byId('fresh').onchange=filterTitles;
+byId('search').oninput=filterTitles;
+byId('scan').onclick=()=>queue('queue-scan');
+function drawQueue(data){
+  if(data.catalog){fresh=new Set(data.fresh||[]);titles=data.catalog;catalogueVersion=data.catalog_version;filterTitles();}
+  const scan=byId('scan');
+  scan.disabled=data.scanning;
+  scan.textContent=data.scanning?'Scanning…':'↻ Scan for new content';
+  if(data.scanning)scanRequested=true;
+  else if(scanRequested){
+    byId('queueMessage').textContent=data.scan_error||('Scan complete · '+data.added+' new titles');
+    scanRequested=false;
+  }
+  const pending=data.pending||[],failed=data.failed||[];
+  queueRevision=data.queue_revision;
+  byId('queueNext').disabled=data.basic||!data.queue.length;
+  byId('count').textContent=(data.queue.length+pending.length)+' queued'+(failed.length?' · '+failed.length+' failed':'');
+  const signature=JSON.stringify([data.queue_revision,data.pending_id,failed,data.stage]);
+  if(signature!==tableKey){
+    tableKey=signature;
+    const rows=[];
+    function row(title,status,css,label,click){
+      const tr=document.createElement('tr');
+      function cell(text){const td=tr.insertCell();td.textContent=text;return td;}
+      cell(css==='failed'?'–':String(rows.length+1));
+      cell(title).title=title;
+      const badge=cell(status);badge.className=css;
+      if(css==='working')badge.id='processing';
+      const btn=document.createElement('button');
+      btn.textContent='✕';btn.title=label;btn.setAttribute('aria-label',label+' · '+title);
+      btn.onclick=click;cell('').append(btn);rows.push(tr);
+    }
+    data.queue.forEach((t,index)=>row(t,'Ready','ready','Remove from queue',()=>queue('queue-remove',{index,revision:data.queue_revision})));
+    pending.forEach((t,index)=>{
+      const active=index===0&&data.stage;
+      row(t,'Pending',active?'working':'pending',active?'Cancel preparation':'Remove from queue',()=>queue('queue-cancel',{index,pending_id:data.pending_id}));
+    });
+    failed.forEach(title=>row(title,'Failed','failed','Dismiss failure',()=>queue('queue-dismiss',{title})));
+    if(!rows.length){
+      const empty=document.createElement('tr'),cell=empty.insertCell();
+      cell.colSpan=4;cell.textContent='Queue is empty';rows.push(empty);
+    }
+    entries.replaceChildren(...rows);
+  }
+  const active=byId('processing');
+  if(active)active.title=active.textContent=data.stage+' · '+data.percent+'%';
+}
+
 async function queue(action='queue', payload={}) {
-  payload.catalog_version = catalogueVersion;
-  if (!hostKey || queueBusy || closed) return;
+  payload.extended=true;payload.catalog_version = catalogueVersion;
+  if (!hostKey || closed) return;
+  if(queueBusy){
+    if(action!=='queue')byId('queueMessage').textContent='Queue updating. Please try again.';
+    return;
+  }
   queueBusy = true;
   const controller = new AbortController();
   const timeout = setTimeout(()=>controller.abort(),4000);
@@ -116,25 +305,8 @@ async function queue(action='queue', payload={}) {
     }
     byId('queuePanel').hidden = false;
     if (action !== 'queue') byId('queueMessage').textContent = '';
-    if (data.catalog) {
-      const previous = select.value;
-      catalogueVersion = data.catalog_version;
-      select.replaceChildren(...data.catalog.map(title=>new Option(title,title)));
-      if (data.catalog.includes(previous)) select.value = previous;
-    }
-    if (data.queue_revision !== queueRevision) {
-      queueRevision = data.queue_revision;
-      entries.replaceChildren(...data.queue.map((title,index)=>{
-        const item = document.createElement('li'), remove = document.createElement('button');
-        const expected = queueRevision;
-        remove.textContent = 'Remove';
-        remove.onclick = ()=>queue('queue-remove',{index, revision:expected});
-        item.append(title+' ',remove);
-        return item;
-      }));
-    }
-    byId('queueNext').disabled = !data.queue.length;
-    byId('queueAdd').disabled = !select.options.length;
+    if(action==='queue-scan'){scanRequested=true;byId('fresh').checked=true;filterTitles();}
+    drawQueue(data);
   } catch {
     if (action !== 'queue') byId('queueMessage').textContent = 'Couldn’t reach the host.';
   } finally {
@@ -143,18 +315,19 @@ async function queue(action='queue', payload={}) {
     if (action !== 'queue') sync();
   }
 }
-byId('queueAdd').onclick = ()=>queue('queue-add',{title:select.value});
-byId('queueNext').onclick = ()=>queue('queue-next');
+byId('queueAdd').onclick = ()=>queue('queue-add',{title:select.value,prepare:true});
+byId('queueNext').onclick = ()=>queue('queue-next',{revision:queueRevision});
 function target() {
   return position + (state === 'playing' ? (performance.now()-stamp)/1000 : 0);
 }
 function render() {
   const running = state === 'playing';
   globalButton.disabled = busy || closed || !['paused','playing'].includes(state);
-  globalButton.textContent = running ? 'Pause everyone' : 'Play for everyone';
+  icon(globalButton,running?'pause':'play',running?'Pause everyone':'Play for everyone');
   personal.disabled = !running || closed;
-  personal.hidden = !!hostKey && !blocked && !held;
-  personal.textContent = held || blocked ? 'Join live' : 'Pause just me';
+  drawTime();
+  const join=held||blocked||!running;
+  icon(personal,join?'play':'pause',join?'Join live':'Pause just me');
   message.textContent = closed ? 'Session ended. Request a new link.' :
     state === 'lobby' ? 'Room open. Waiting for the host to start playback…' :
     v.error ? 'Video playback failed. Check the movie format.' :
@@ -164,9 +337,67 @@ function render() {
     held ? 'You paused locally. Join live to catch up.' :
     !running ? (hostKey ? 'Paused for everyone.' : 'Waiting for the host to play.') :
     blocked ? 'Tap Join live to allow playback.' :
-    v.readyState < 3 ? 'Buffering…' : 'Following the host';
+    v.readyState < 3 ? 'Buffering…' : hostKey ? 'Following the host' : 'Playing in sync with the room';
+}
+const quality=byId('quality');
+const labels=Array.from(quality.options,o=>o.textContent);
+let feed='', adaptive='high', stalls=0, lastSwitch=0, requested='', lastData=null;
+try {
+  const pref=localStorage.getItem('screening-quality');
+  if(Array.from(quality.options).some(o=>o.value===pref))quality.value=pref;
+} catch {}
+quality.onchange=()=>{
+  try { localStorage.setItem('screening-quality',quality.value); } catch {}
+  requested=''; adaptive='high'; stalls=0;
+  if(lastData && lastData.media_revision===revision) chooseFeed(lastData,false);
+};
+function chooseFeed(data,switched){
+  lastData=data;
+  if(data.state==='ended'){
+    requested='';
+    if(switched){feed='';v.removeAttribute('src');v.load();}
+    return;
+  }
+  const now=performance.now(), available=data.qualities||{};
+  if(switched){feed=''; requested=''; adaptive='high'; stalls=0; lastSwitch=now;}
+  if(quality.value==='auto' && feed===adaptive && state==='playing' && !held &&
+      !blocked && !v.paused && !v.seeking && now-lastSwitch>10000){
+    let ahead=0;
+    for(let i=0;i<v.buffered.length;i++)
+      if(v.buffered.start(i)<=v.currentTime && v.buffered.end(i)>=v.currentTime)
+        ahead=v.buffered.end(i)-v.currentTime;
+    stalls=v.readyState<3 && ahead<1 ? stalls+1 : 0;
+    if(stalls>=5 && v.videoHeight>480){
+      adaptive=feed==='high' && v.videoHeight>720?'720':'480';
+      stalls=0;
+    }
+  }
+  const want=quality.value==='auto'?adaptive:quality.value;
+  const status=want==='high'?'ready':available[want];
+  const id=revision+'/'+want;
+  if(!status && want!=='audio' && requested!==id && requested!=='failed:'+id){
+    requested=id;
+    fetch('quality/'+id,{method:'POST',headers:{'X-Quality':'1'}})
+      .then(r=>{if(!r.ok)throw Error();})
+      .catch(()=>{if(requested===id)requested='failed:'+id;});
+  }
+  const failed=status==='failed'||requested==='failed:'+id;
+  const next=status==='ready'?want:want==='audio'?'':feed && feed!=='audio'?feed:'high';
+  for(const [i,o] of Array.from(quality.options).entries()){
+    const detail=failed?'Unavailable':status!=='ready'?status||'Preparing':
+      quality.value==='auto'?(next==='high'?'High':next+'p'):'';
+    const text=labels[i]+(o.selected && detail?' · '+detail:'');
+    if(o.textContent!==text)o.textContent=text;
+  }
+  if(!switched && next===feed)return;
+  feed=next; lastSwitch=now; stalls=0;
+  removeTrack();capKey=requestKey='';
+  if(next)v.src='movie.mp4?v='+revision+(next==='high'?'':'&q='+next)+(hostKey?'&h=':'&g=')+guestId;
+  else v.removeAttribute('src');
+  v.load();
 }
 function align(force=false) {
+  if(!feed)return;
   if (closed || held || state === 'lobby' || state === 'waiting') return;
   const now = target();
   if (v.readyState && Number.isFinite(v.duration)) {
@@ -178,8 +409,8 @@ function align(force=false) {
     v.pause();
   } else if (v.paused && !blocked && !pending && !v.ended) {
     pending = true;
-    v.play().catch(() => {
-      if (state === 'playing' && !held && !closed) blocked = true;
+    v.play().catch(error => {
+      if (error.name!=='AbortError' && state === 'playing' && !held && !closed) blocked = true;
     }).finally(() => { pending = false; render(); });
   }
   render();
@@ -215,52 +446,131 @@ personal.onclick = () => {
     render();
   }
 };
-byId('mute').onclick = () => {
-  v.muted = !v.muted;
-  byId('mute').textContent = v.muted ? 'Unmute' : 'Mute';
+const icons={
+ play:'<path fill="currentColor" d="M6 4v16l13-8z"/>',
+ pause:'<path stroke-width="4" d="M8 5v14M16 5v14"/>',
+ sound:'<path d="M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8M19 5q6 7 0 14"/>',
+ muted:'<path d="M3 9h4l5-5v16l-5-5H3z"/><path stroke="#ff5867" stroke-width="3" d="M16 9l6 6m0-6-6 6"/>',
+ cc:'<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9H6v6h4m8-6h-4v6h4"/>',
+ expand:'<path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/>',
+ shrink:'<path d="M9 3v6H3m18 0h-6V3m0 18v-6h6M3 15h6v6"/>',
+ share:'<path d="M12 15V2m-5 5 5-5 5 5M5 10H3v11h18V10h-2"/>',
+ volume:'<path d="M3 7h18M3 17h18M8 4v6m8 4v6"/>'
 };
+function icon(button,key,label){
+ if(button.dataset.icon!==key){
+   button.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24">'+icons[key]+'</svg>';
+   button.dataset.icon=key;
+ }
+ button.title=label;button.setAttribute('aria-label',label);
+}
+icon(byId('share'),'share','Copy guest link');
+icon(byId('full'),'expand','Full screen');
+icon(byId('captions'),'cc','Subtitles');
+icon(byId('volumeToggle'),'volume','Adjust volume');
+function audioIcon(){
+ const muted=v.muted||!v.volume;
+ icon(byId('mute'),muted?'muted':'sound',muted?'Unmute':'Mute');
+ byId('volume').value=muted?0:v.volume;
+}
+byId('mute').onclick=()=>{if(!v.volume){v.volume=.6;v.muted=false;}else v.muted=!v.muted;audioIcon();};
+byId('volume').oninput=e=>{v.volume=Number(e.target.value);v.muted=!Number(e.target.value);audioIcon();};
+function volumePopup(show){
+ byId('volumeBox').hidden=!show;
+ byId('volumeToggle').setAttribute('aria-expanded',String(show));
+ if(show)byId('volume').focus();
+}
+byId('volumeToggle').onclick=()=>volumePopup(byId('volumeBox').hidden);
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('#volumeBox,#volumeToggle'))volumePopup(false);});
+v.addEventListener('volumechange',audioIcon);
+audioIcon();
 const screenBox=document.querySelector('main'), fullButton=byId('full');
 let hideControls;
 function revealControls(){
-  if(!screenBox.classList.contains('cinema')) return;
+
   screenBox.classList.remove('quiet');
   clearTimeout(hideControls);
   hideControls=setTimeout(()=>{
-    if(!v.paused && !held && !blocked && !closed) screenBox.classList.add('quiet');
+    if(dragging===null && !v.paused && !held && !blocked && !closed && byId('volumeBox').hidden && byId('captionBox').hidden) screenBox.classList.add('quiet');
   },2800);
 }
 function fullscreenChanged(){
-  const active=(document.fullscreenElement || document.webkitFullscreenElement)===screenBox;
+  const actual=(document.fullscreenElement || document.webkitFullscreenElement)===screenBox;
+  if(actual)screenBox.classList.remove('windowed');
+  const active=screenBox.classList.contains('windowed')||actual;
   clearTimeout(hideControls);
   screenBox.classList.toggle('cinema',active);
   screenBox.classList.remove('quiet');
-  fullButton.textContent=active?'Exit full screen':'Full screen';
+  icon(fullButton,active?'shrink':'expand',active?'Exit full screen':'Full screen');
   revealControls();
 }
 for(const event of ['fullscreenchange','webkitfullscreenchange'])
   document.addEventListener(event,fullscreenChanged);
-for(const event of ['mousemove','touchstart','click','keydown','focusin'])
+for(const event of ['mousemove','click','keydown','focusin'])
   screenBox.addEventListener(event,revealControls,{passive:true});
 for(const event of ['playing','pause','error','ended'])
   v.addEventListener(event,revealControls);
+const phone=/iPhone|iPod/i.test(navigator.userAgent);
+function theater(){
+  screenBox.classList.add('windowed');
+  fullscreenChanged();
+}
+byId('theater').hidden=!phone;
+byId('theater').onclick=theater;
+let nativeTimer;
+function nativeVideo(){
+  const enterVideo=v.webkitEnterFullscreen||v.webkitEnterFullScreen;
+  if(!enterVideo||!v.readyState||v.webkitSupportsFullscreen===false)return false;
+  try{
+    clearTimeout(nativeTimer);
+    nativeTimer=setTimeout(()=>{
+      if(!v.webkitDisplayingFullscreen&&v.webkitPresentationMode!=='fullscreen')theater();
+    },1200);
+    enterVideo.call(v);
+    return true;
+  }catch{
+    clearTimeout(nativeTimer);
+    return false;
+  }
+}
+for(const event of ['webkitbeginfullscreen','webkitendfullscreen']){
+  v.addEventListener(event,()=>{clearTimeout(nativeTimer);revealControls();});
+}
 fullButton.onclick=async()=>{
   const exit=document.exitFullscreen || document.webkitExitFullscreen;
   const enter=screenBox.requestFullscreen || screenBox.webkitRequestFullscreen;
   if(screenBox.classList.contains('cinema')){
-    if(exit) await exit.call(document);
+    if(screenBox.classList.contains('windowed')){
+      screenBox.classList.remove('windowed');fullscreenChanged();
+    }else if(exit) await exit.call(document);
     return;
   }
+  // Enter native video directly in the tap gesture before activation expires.
+  if(phone && nativeVideo())return;
   if(enter){
-    try { await enter.call(screenBox); return; } catch {}
+    try {
+      await enter.call(screenBox);
+      if((document.fullscreenElement||document.webkitFullscreenElement)===screenBox)return;
+    } catch {}
   }
-  if(v.webkitEnterFullscreen) v.webkitEnterFullscreen();
-  else if(v.requestFullscreen) await v.requestFullscreen();
+  if(!phone && nativeVideo())return;
+  theater();
+};
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'){
+   volumePopup(false);
+   if(screenBox.classList.contains('windowed')&&byId('captionBox').hidden)fullButton.click();
+ }
+});
+v.onclick=()=>{
+ if(screenBox.classList.contains('quiet')){revealControls();return;}
+ if(hostKey&&!blocked&&!held)globalButton.click();else personal.click();
 };
 const guestId = Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>n.toString(16).padStart(2,'0')).join('');
 function heartbeat() {
   const playback = v.error ? 'Error' : v.ended ? 'Ended' : held || state === 'paused' ? 'Paused' :
     blocked || v.paused ? 'Waiting' : v.readyState < 3 ? 'Buffering' : 'Playing';
-  return hostKey ? {} : {'X-Guest':guestId,'X-Playback':playback};
+  return {...(hostKey?{Authorization:'Bearer '+hostKey}:{}),'X-Guest':guestId,'X-Audio-Only':feed==='audio'?'1':'0','X-Playback':playback,'X-Video-Height':String(v.videoHeight||0)};
 }
 const capButton=byId('captions'), capBox=byId('captionBox'), capChoice=byId('captionChoice');
 const otherChoice=byId('otherChoice'), capNote=byId('captionNote');
@@ -299,7 +609,7 @@ function updateCaptions(info){
   capInfo=info;
   if(!info){
     removeTrack(); capKey=requestKey=selected='';capButton.disabled=true;
-    capButton.textContent='Subtitles';closeCaptions();return;
+    icon(capButton,'cc','Subtitles');capButton.classList.remove('on');closeCaptions();return;
   }
   const entries=Object.keys(info.states);
   const key=JSON.stringify([info,selected,revision]);
@@ -319,10 +629,10 @@ function updateCaptions(info){
   byId('otherLabel').hidden=true;
   capChoice.replaceChildren(...options);capChoice.value=selected;
   const stateNow=info.states[selected];
-  capButton.textContent='Subtitles';
+  icon(capButton,'cc','Subtitles');capButton.classList.remove('on');
   if(!selected){capNote.textContent='Off';return;}
   if(stateNow==='ready'){
-    capButton.textContent='Subtitles · '+selected.toUpperCase();
+    icon(capButton,'cc','Subtitles · '+selected.toUpperCase());capButton.classList.add('on');
     capNote.textContent=langName(selected);
     if(!track){
       track=document.createElement('track');
@@ -335,29 +645,30 @@ function updateCaptions(info){
   }
   removeTrack();
   if(stateNow==='unavailable'||(!stateNow&&!info.provider&&!info.scanning)){
-    capNote.textContent='Unavailable for this title.';return;
+    capNote.textContent=langName(selected)+' · '+(info.reasons?.[selected]||'No subtitle track available for this title.');return;
   }
   capNote.textContent='Preparing '+langName(selected)+'…';
-  capButton.textContent='Subtitles · Preparing…';
+  icon(capButton,'cc','Subtitles · Preparing…');
   if(stateNow==='preparing'||info.scanning)return;
   const id=revision+'/'+selected;
   if(requestKey===id)return;
   requestKey=id;
   fetch('subtitles/'+id,{method:'POST',headers:{'X-Subtitle':'1'}})
     .then(r=>{if(!r.ok)throw Error();})
-    .catch(()=>{if(requestKey===id){capNote.textContent='Unavailable. Try again later.';capButton.textContent='Subtitles';requestKey='';}});
+    .catch(()=>{if(requestKey===id){capNote.textContent='Unavailable. Try again later.';icon(capButton,'cc','Subtitles');capButton.classList.remove('on');requestKey='';}});
 }
-async function sync(action='status') {
+async function sync(action='status',payload=null) {
   if (closed || busy) return;
   const seq = ++generation;
   const start = performance.now();
   busy = action !== 'status';
-  if (busy) globalButton.disabled = true;
+  if (busy) globalButton.disabled = slider.disabled = true;
   const controller = new AbortController();
   const timeout = setTimeout(()=>controller.abort(),4000);
   try {
     const r = await fetch(action, {cache:'no-store',signal:controller.signal,headers:heartbeat(),
-      ...(busy ? {method:'POST',headers:{Authorization:'Bearer '+hostKey}} : {})});
+      ...(busy ? {method:'POST',headers:{Authorization:'Bearer '+hostKey,'Content-Type':'application/json'},
+        body:payload?JSON.stringify(payload):undefined} : {})});
     if (seq !== generation) return;
     if (r.status === 404 || r.status === 403) {
       closed = true;updateCaptions(null);
@@ -367,34 +678,50 @@ async function sync(action='status') {
       byId('clock').textContent = 'Inactive';
       return;
     }
+    if (!r.ok && action==='seek'){
+      dragging=null;
+      const reason=await r.json().catch(()=>'Unable to seek.');
+      seekWarning=String(reason);
+      warningUntil=performance.now()+3500;
+      return;
+    }
     if (!r.ok) throw Error();
     const data = await r.json();
     if (seq !== generation) return;
     if (data.state === 'lobby') {
       updateCaptions(null);state='lobby'; held=blocked=waitingForMedia=false;
-      revision=null; queueRevision=-1;
+      revision=null; queueRevision=-1;tableKey='';
+      document.title='Screening Room';
+      v.removeAttribute('poster');v.dataset.art='';
+      byId('brand').src='/app-180.png';byId('brand').hidden=!!hostKey;
       if (v.hasAttribute('src')) { v.pause(); v.removeAttribute('src'); v.load(); }
-      byId('role').textContent=hostKey?'Host':'Guest';
+      byId('role').textContent=hostKey?'Host':'Waiting room';
       byId('clock').textContent='Waiting for playback';
       byId('queuePanel').hidden=true;
       return;
     }
     const switched = revision !== data.media_revision;
-    const changed = state !== data.state || switched;
+    const changed = state !== data.state || switched || seekRevision!==data.seek_revision;
+    seekRevision=data.seek_revision;
+    if(switched){dragging=null;warningUntil=0;}
     revision = data.media_revision;
-    if (switched) {
-      removeTrack();capKey=requestKey='';
-      v.src = 'movie.mp4?v='+revision;
-      v.load();
+    chooseFeed(data,switched);
+    const title=data.display_title||data.title;
+    byId('role').textContent = hostKey ? 'Host · '+title : title;
+    document.title=title+' · Screening Room';
+    const artwork=data.artwork?'artwork?v='+data.artwork:'';
+    if(artwork!==v.dataset.art){
+      v.dataset.art=artwork;
+      if(artwork)v.poster=artwork;else v.removeAttribute('poster');
+      byId('brand').src=artwork||'/app-180.png';
+      byId('brand').hidden=false;
     }
-    byId('role').textContent = (hostKey ? 'Host' : 'Guest')+' · '+data.title;
     waitingForMedia=!!data.waiting_for_media;
     updateCaptions(data.captions);
     state = data.state;
     position = data.position;
     stamp = (start + performance.now()) / 2;
-    byId('clock').textContent = state.toUpperCase() + ' · ' +
-      new Date(position*1000).toISOString().slice(11,19);
+    duration=data.duration||0;
     align(changed);
   } catch {
     if (seq === generation) {
@@ -408,7 +735,7 @@ async function sync(action='status') {
   }
 }
 globalButton.onclick = () => {
-  if (state === 'paused') {
+  if (state === 'paused' && !held) {
     blocked = false;
     // Ask for playback in the click gesture for mobile browsers.
     v.play().catch(()=>{ if (v.paused) { blocked = true; render(); } });

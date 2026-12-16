@@ -90,12 +90,17 @@ class Tests(unittest.TestCase):
             self.assertEqual(console.forward(self.client,b'{"action":"status"}')[0],200)
 
     def test_session(self):
+        self.assertEqual(self.submit('host-view')[0],401)
         self.assertEqual(self.submit('status')[0],401)
         self.assertEqual(self.submit('login',key='invalid')[0],401)
         self.command('login',key=console.PASSWORD)
         self.assertEqual(self.submit('start',origin='https://other.invalid')[0],403)
         self.assertEqual(self.command('start',title='Sample')['state'],'paused')
         guest=self.command('invite')
+        host=self.command('host-view')
+        self.assertEqual(host['url'],guest['url']+'#host='+self.s.host_key)
+        self.assertNotIn(self.s.host_key,json.dumps(self.command('status')))
+        self.assertNotIn('#',guest['url'])
         self.command('resume')
         self.command('queue-add',title='B')
         d=self.command('queue-add',title='C')
@@ -116,7 +121,7 @@ class Tests(unittest.TestCase):
         self.s.monitor.heartbeat('abc','Playing')
         self.s.monitor.sample(self.s)
         self.assertEqual(self.command('status')['guests'][0]['state'],'Playing')
-        self.s.monitor.people['abc'][2]-=20
+        self.s.monitor.people['abc'].seen-=20
         self.s.monitor.sample(self.s)
         self.assertFalse(self.command('status')['guests'])
         self.command('stop')
@@ -126,3 +131,29 @@ class Tests(unittest.TestCase):
         self.assertNotIn(guest['url'].encode(),report)
         self.command('logout')
         self.assertEqual(self.submit('status')[0],401)
+
+
+class ConsoleApp(unittest.TestCase):
+    def test_app_assets(self):
+        def get(path):
+            a,b=socket.socketpair()
+            def handle():
+                with b:
+                    console.Console(b,('localhost',0),SimpleNamespace())
+            worker=threading.Thread(target=handle)
+            worker.start()
+            with a:
+                a.sendall(f'GET {path} HTTP/1.0\r\n\r\n'.encode())
+                r=http.client.HTTPResponse(a)
+                r.begin()
+                data=r.read()
+            worker.join()
+            self.assertEqual(r.status,200)
+            return data
+        self.assertIn(b'manifest.webmanifest',get('/'))
+        manifest=json.loads(get('/manifest.webmanifest'))
+        self.assertEqual(manifest['start_url'],'/')
+        for n in (180,192,512):
+            self.assertEqual(int.from_bytes(get(f'/app-{n}.png')[16:20],'big'),n)
+        for path in ('/sw.js','/install.js'):
+            self.assertTrue(get(path))

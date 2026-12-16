@@ -1,4 +1,5 @@
 """Read-only discovery. Do not open or probe every file on the NAS."""
+from clean_titles import normalize
 import prepare
 import hashlib
 import os
@@ -14,8 +15,7 @@ IGNORE = {'trashbox','temporary items','@eadir','recycle bin','recycler','system
 
 
 def label(path):
-    name = re.sub(r'[._]+',' ',path.stem).strip()
-    name = re.split(r'(?i)\s+(?:2160p|1080[pi]|720p|480p|bluray|web[- ]?rip|web[- ]?dl|x26[45]|h26[45])\b',name)[0]
+    name = normalize(path.stem, filename=True)
     name = re.sub(r'\s+((?:19|20)\d{2})$',r' (\1)',name)
     return name.strip() or path.stem
 
@@ -56,7 +56,7 @@ class Catalogue:
     def __init__(self, configured):
         self.prep = prepare.Preparation()
         self.configured = configured.copy()
-        self.root = self.tv = self.smb = None
+        self.root = self.tv = self.smb = self.smb_tv = None
         self.records = None
         self.details = {}
         self.detail_revision = 0
@@ -74,7 +74,7 @@ class Catalogue:
         self.version = secrets.token_hex(8)
 
     def snapshot(self, session):
-        return dict(self.info,checking=self.checking,check_total=self.check_total,check_done=self.check_done,detail_revision=self.detail_revision,tv=bool(self.tv),smb=bool(self.smb),job=self.prep.status(),version=self.version,total=len(session.catalog))
+        return dict(self.info,checking=self.checking,check_total=self.check_total,check_done=self.check_done,detail_revision=self.detail_revision,tv=bool(self.tv),smb=bool(self.smb),smb_tv=bool(self.smb_tv),job=self.prep.status(),version=self.version,total=len(session.catalog))
 
     def items(self, session):
         if self.records is not None:
@@ -145,11 +145,15 @@ class Catalogue:
                 roots.append((self.tv,True))
             if self.smb and self.smb not in (self.root,self.tv):
                 roots.append((self.smb,False))
+            if self.smb_tv and self.smb_tv not in (self.root,self.tv,self.smb):
+                roots.append((self.smb_tv,True))
             new,records = index_files(roots,self.configured)
-            if self.smb:
-                for row in records:
-                    if new[row['title']].is_relative_to(self.smb):
-                        row['source']='SMB'
+            for row in records:
+                path=new[row['title']]
+                if self.smb_tv and path.is_relative_to(self.smb_tv):
+                    row['source']='SMB TV'
+                elif self.smb and path.is_relative_to(self.smb):
+                    row['source']='SMB'
             keys,ready = self.prep.lookup(new)
             if self.render_root and self.render_root.is_dir():
                 base = self.render_root.resolve()
@@ -158,7 +162,9 @@ class Catalogue:
                     if p.suffix.lower() not in ('.mkv','.avi'):
                         continue
                     kind = 'tv' if self.tv and p.is_relative_to(self.tv) else 'movies'
-                    if row.get('source')=='SMB':
+                    if self.smb_tv and p.is_relative_to(self.smb_tv):
+                        kind='smb-tv'
+                    elif self.smb and p.is_relative_to(self.smb):
                         kind='smb'
                     candidate = base/kind/(row['file']+'.mp4')
                     if (candidate.is_file() and candidate.resolve()==candidate
@@ -219,8 +225,8 @@ def classify(path, root, tv, grouped):
     year = re.search(r'\b(?:19|20)\d{2}\b',name)
     season = next((int(m[1]) for f in folders if (m:=SEASON.match(f))),None)
     if tv or match or season is not None:
-        show = folders[0] if folders else name[:match.start()] if match else 'Other shows'
-        show = re.sub(r'[._]+',' ',show).strip(' -') or 'Other shows'
+        show = folders[0] if folders and not SEASON.match(folders[0]) else name[:match.start()] if match else 'Other shows'
+        show = normalize(show, series=True, filename=True) or 'Other shows'
         episode = end = None
         if match:
             season,episode = int(match[1] or match[2]),int(match[3])
@@ -233,7 +239,7 @@ def classify(path, root, tv, grouped):
         return dict(kind='show',group=show,season=season,episode=episode,end=end,name=name)
     group = ''
     if folders and folders[0] in grouped:
-        group = re.sub(r'[._]+',' ',folders[0])
+        group = normalize(folders[0], filename=True)
         if group.lower().startswith('james bond film pack'):
             group = 'James Bond'
     if re.match(r'(?i)^(star wars|the empire strikes back|return of the jedi)\b',name):
@@ -265,4 +271,11 @@ def index_files(roots, configured):
                 title += '+'
             mapping[title] = p
             metadata.append(dict(info,title=title,file=str(p.relative_to(root)),format=p.suffix[1:].upper()))
+    # Match across shares only after all collection folders have been indexed.
+    groups = {r['group'].casefold():r['group'] for r in metadata
+              if r['kind']=='movie' and r['group'] and r['group'].casefold()!='public'}
+    for row in metadata:
+        if row['kind']=='movie' and row['group'].casefold() in ('','public'):
+            base = re.sub(r'\s+\((?:19|20)\d{2}\)$','',row['name'])
+            row['group'] = groups.get(base.casefold(),'')
     return mapping,metadata

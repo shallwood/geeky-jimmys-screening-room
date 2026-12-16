@@ -61,7 +61,7 @@ class MacTest(unittest.TestCase):
         prep.job=dict(automatic=True,busy=True)
         prep.pending=[('One',1),('Two',2),('Three',3)]
         prep.resume_at=90
-        s=SimpleNamespace(captions=unittest.mock.Mock(),library=SimpleNamespace(detail_revision=0),lock=threading.RLock(),token=True,queue=[],queue_revision=0,
+        s=SimpleNamespace(metadata=unittest.mock.Mock(),captions=unittest.mock.Mock(),library=SimpleNamespace(detail_revision=0),lock=threading.RLock(),token=True,queue=[],queue_revision=0,
                           monitor=unittest.mock.Mock(),advance=lambda:None)
         def resolve(p):
             if p==1:

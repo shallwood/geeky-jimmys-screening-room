@@ -1,0 +1,10 @@
+services:
+  screening-stream:
+    restart: unless-stopped
+    ports:
+      - "${WORKER_IP:?set WORKER_IP}:9444:9444"
+    environment:
+      WORKER_IP: ${WORKER_IP:?set WORKER_IP}
+      BOOTH_WORKERS: /booth-cache/https-jobs
+  screening-console:
+    restart: unless-stopped

@@ -20,8 +20,15 @@ import booth
 import catalogue
 import history
 import subtitles
+import media_info
 
 KEY = Path("/tmp/screening-admin")
+PWA = {
+    '/manifest.webmanifest':('manifest.webmanifest','application/manifest+json'),
+    '/install.js':('install.js','text/javascript'),
+    '/sw.js':('sw.js','text/javascript'),
+    **{f'/app-{n}.png':(f'app-{n}.png','image/png') for n in (180,192,512)}
+}
 JOIN = Path(__file__).with_name("join.html").read_bytes()
 PARTY = Path(__file__).with_name("party.html").read_bytes()
 WATCH = Path(__file__).with_name("watch.html").read_bytes()
@@ -50,6 +57,7 @@ class Session:
         self.admin = secrets.token_urlsafe(32)
         self.catalog = {**(catalog or {}), title: path}
         self.history = history.History()
+        self.metadata = media_info.Metadata()
         self.captions = subtitles.Subtitles(self.history.db)
         room = self.history.db.execute("SELECT guest,host,code FROM room").fetchone()
         self.room, self.room_host, self.join_code = tuple(room) if room else ("","","")
@@ -59,6 +67,7 @@ class Session:
         self.library = catalogue.Catalogue(self.catalog)
         self.queue = []
         self.media_revision = 0
+        self.seek_revision = 0
         self.queue_revision = 0
 
     @property
@@ -80,23 +89,50 @@ class Session:
 
     def prepare_captions(self):
         if self.host_key:
+            self.library.prep.request_variant(self.source_file(),'audio')
+            self.metadata.prepare(self.source_file(),refresh=True)
             self.captions.prepare(self.source_file(),self.duration,active=True)
 
     def snapshot(self):
         data = {"state": self.state, "active_requests": len(self.active)}
+        if self.token:
+            display,art,_=self.metadata.get(self.source_file())
+            data.update(display_title=display,artwork=art)
         if self.host_key:
             if self.opening_limit:
                 data['opening']=True
                 data['waiting_for_media']=self.position()>=self.opening_limit
+            data['qualities']=self.library.prep.variant_status(self.source_file())
             data['captions']=self.captions.status(self.source_file())
             data.update(position=self.position(), duration=self.duration,
-                        title=self.title, media_revision=self.media_revision)
+                        title=self.title, media_revision=self.media_revision, seek_revision=self.seek_revision)
         return data
 
     def party_queue(self, action, payload):
         if not self.host_key or (self.basic and action=="queue-next"):
             return 409, "no managed watch party"
-        if action == "queue-add":
+        prep=self.library.prep
+        if action=="queue-scan":
+            if not self.library.start(self):
+                return 409,'Scan already running or no media mount'
+        elif action=="queue-cancel":
+            if not prep.remove_pending(payload.get('index'),payload.get('pending_id')):
+                return 409,'Queue changed. Please try again.'
+        elif action=="queue-dismiss":
+            title=payload.get('title')
+            if not isinstance(title,str) or title not in prep.failed:
+                return 409,'Failure already cleared'
+            prep.failed.discard(title)
+        elif action=="queue-add" and payload.get('prepare') and self.library.records:
+            if payload.get('catalog_version')!=self.library.version:
+                return 409,'Catalogue changed. Select again.'
+            index=next((i for i,row in enumerate(self.library.records) if row['title']==payload.get('title')),None)
+            if index is None:
+                return 400,'Unknown title'
+            code,result=prep.select(self,[index],False)
+            if code!=200:
+                return code,result
+        elif action == "queue-add":
             title = payload.get("title")
             if not isinstance(title, str) or title not in self.catalog:
                 return 400, "unknown title"
@@ -113,8 +149,10 @@ class Session:
             except (OSError, ValueError, subprocess.SubprocessError):
                 return 422, "could not determine movie duration"
             self.monitor.event("Queued "+title)
+            self.metadata.prepare(self.catalog[title])
             self.captions.prepare(self.catalog[title],duration)
             self.queue.append((title, path, duration))
+            self.queue_revision+=1
             self.advance()
         elif action == "queue-remove":
             index = payload.get("index")
@@ -132,22 +170,44 @@ class Session:
             self.queue_revision += 1
             self.monitor.event("Moved "+self.queue[j][0]+" to "+str(j+1))
         elif action == "queue-next":
+            if payload.get('revision',self.queue_revision)!=self.queue_revision:
+                return 409,'Queue changed. Please try again.'
             if not self.queue:
                 return 409, "queue is empty"
             self.advance(force=True)
-        if action in ("queue-add", "queue-remove"):
+        if action=="queue-remove":
             self.queue_revision += 1
-        return 200, dict(self.snapshot(),
-                         queue=[item[0] for item in self.queue],
-                         catalog_version=self.library.version,
-                         catalog=None if payload.get("catalog_version")==self.library.version else
-                         [title for title, path in self.catalog.items() if path.suffix.lower()==".mp4" or (path.suffix.lower()==".mkv" and path in self.library.prep.ready)],
-                         queue_revision=self.queue_revision)
+        extended=payload.get('extended') is True
+        extra={}
+        if extended:
+            pending=[title for title,_ in prep.pending]
+            job=prep.job
+            working=bool(pending and job.get('automatic') and job.get('busy') and not job.get('cancelled')
+                         and not job.get('opening') and job.get('title')==pending[0]
+                         and job.get('mode')!='Waiting for next slot')
+            extra=dict(basic=self.basic,scanning=self.library.info['running'],added=len(self.library.added),
+                       scan_error=self.library.info.get('error'),pending=pending,pending_id=prep.pending_id,failed=sorted(prep.failed),
+                       stage=job.get('mode','').split(' · ')[0] if working else '',
+                       percent=job.get('percent',0) if working else 0)
+        catalog=None
+        if payload.get('catalog_version')!=self.library.version:
+            if extended and self.library.records:
+                catalog=[row['title'] for row in self.library.records]
+                extra['fresh']=[i for i,row in enumerate(self.library.records) if row.get('fresh')]
+            else:
+                catalog=[t for t,p in self.catalog.items() if p.suffix.lower()=='.mp4' or
+                         (p.suffix.lower()=='.mkv' and p in prep.ready)]
+        return 200,dict(self.snapshot(),queue=[item[0] for item in self.queue],
+                        catalog_version=self.library.version,catalog=catalog,
+                        queue_revision=self.queue_revision,**extra)
 
     def advance(self, force=False):
+        if self.host_key and self.state=='ended':
+            self.history.save(self)
         if not self.host_key or not self.queue or (not force and (not self.auto or self.state != "ended")):
             return
         self.history.save(self,"skipped")
+        self.library.prep.stop_variants()
         self.disconnect_media()
         self.opening_limit=None
         self.title, self.path, self.duration = self.queue.pop(0)
@@ -159,6 +219,25 @@ class Session:
         self.offset, self.anchor = 0.0, time.monotonic()
         self.history.begin(self)
         self.prepare_captions()
+
+    def seek(self, payload):
+        if not self.host_key:
+            return 403, 'Host required'
+        rev = payload.get('revision')
+        if type(rev) is not int or rev != self.media_revision:
+            return 409, 'The title changed. Try again.'
+        seconds = payload.get('position')
+        if type(seconds) not in (int,float) or not 0 <= seconds < self.duration:
+            return 400, 'Choose a position within the movie.'
+        if self.opening_limit is not None and seconds > self.opening_limit:
+            return 409, 'Wait for the full movie to finish preparing.'
+        playing = self.state == 'playing'
+        self.offset = float(seconds)
+        self.anchor = time.monotonic() if playing else None
+        self.seek_revision += 1
+        self.history.save(self)
+        self.monitor.event(f'Host moved playback to {int(seconds)}s')
+        return 200, self.snapshot()
 
     def control(self, action):
         if not self.host_key or action not in ("pause", "resume"):
@@ -174,6 +253,7 @@ class Session:
 
     def clear(self):
         self.history.save(self,"stopped")
+        self.library.prep.stop_variants()
         self.history.active = self.history.last = None
         self.basic = False
         self.opening_limit=None
@@ -182,6 +262,7 @@ class Session:
         self.queue.clear()
         self.queue_revision = 0
         self.media_revision = 0
+        self.seek_revision = 0
         self.disconnect_media()
 
     def disconnect_media(self):
@@ -278,6 +359,7 @@ class Session:
                 return 200, {"guest": base + "/watch", "host": base + "/watch#host=" + self.host_key}
             links = {"vlc": base + "/movie.ts"}
             if not local:
+                self.metadata.prepare(self.source_file(),refresh=True)
                 links["browser"] = base + "/watch"
             return 200, links
 
@@ -345,6 +427,14 @@ class Handler(BaseHTTPRequestHandler):
             if self.path in ("/join","/join/"):
                 return self.join(True)
             parts = self.path.split("/")
+            if len(parts)==5 and parts[2]=='quality':
+                with s.lock:
+                    if (not s.host_key or not secrets.compare_digest(parts[1].encode(),s.token.encode())
+                            or parts[3]!=str(s.media_revision) or self.headers.get('X-Quality')!='1'
+                            or s.state=='ended' or parts[4] not in ('480','720')):
+                        return self.reply(404)
+                    ok=s.library.prep.request_variant(s.source_file(),parts[4])
+                return self.reply(202 if ok else 409)
             if len(parts)==5 and parts[2]=='subtitles':
                 with s.lock:
                     if (not s.host_key or not secrets.compare_digest(parts[1].encode(),s.token.encode())
@@ -352,11 +442,11 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(404)
                     ok=s.captions.request(s.source_file(),parts[4])
                 return self.reply(202 if ok else 409)
-            if len(parts) != 3 or parts[2] not in ("pause", "resume", "queue", "queue-add", "queue-remove", "queue-next"):
+            if len(parts) != 3 or parts[2] not in ("pause", "resume", "seek", "queue", "queue-add", "queue-remove", "queue-next", "queue-cancel", "queue-dismiss", "queue-scan"):
                 return self.reply(404)
             action = parts[2]
             payload = {}
-            if action.startswith("queue"):
+            if action.startswith("queue") or action == "seek":
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
                     if not 0 <= length <= 4096:
@@ -372,7 +462,9 @@ class Handler(BaseHTTPRequestHandler):
                         or not secrets.compare_digest(self.headers.get("Authorization", "").encode(),
                                                       ("Bearer " + s.host_key).encode())):
                     return self.reply(403)
-                if action.startswith("queue"):
+                if action == "seek":
+                    code, data = s.seek(payload)
+                elif action.startswith("queue"):
                     code, data = s.party_queue(action, payload)
                 else:
                     code, data = s.control(action)
@@ -398,6 +490,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         s = self.server.session
         path_only, _, query = self.path.partition("?")
+        if not self.server.management and path_only=="/":
+            self.send_response(302)
+            self.send_header("Location","/join")
+            self.send_header("Cache-Control","no-store")
+            self.send_header("Content-Length","0")
+            self.end_headers()
+            return
+        if not self.server.management and path_only in PWA:
+            file,mime=PWA[path_only]
+            return self.reply(200,Path(__file__).with_name(file).read_bytes(),mime)
         if not self.server.management and path_only in ("/join","/join/"):
             return self.join()
         parts = path_only.split("/")
@@ -422,25 +524,47 @@ class Handler(BaseHTTPRequestHandler):
                 if name == "status":
                     return self.reply(200,b'{"state":"lobby"}')
             if (not s.token or not secrets.compare_digest(token.encode(), s.token.encode())
-                    or name not in ("movie.ts", "movie.mp4", "watch", "status", "play.m3u")
+                    or name not in ("artwork","movie.ts", "movie.mp4", "watch", "status", "play.m3u")
                     or (s.host_key and name in ("movie.ts", "play.m3u"))
                     or (s.local_only and name != "movie.ts")):
                 return self.reply(404)
+            if name == 'artwork':
+                _,key,image=s.metadata.get(s.source_file())
+                if not image or query!='v='+key:
+                    return self.reply(404)
+                return self.reply(200,image,'image/jpeg')
             if name == "watch":
                 return self.reply(200, PARTY if s.host_key else WATCH, "text/html; charset=utf-8")
             if name == "status":
                 guest = self.headers.get("X-Guest", "")
                 if s.host_key and self.command == "GET" and re.fullmatch("[a-f0-9]{24}", guest):
-                    s.monitor.heartbeat(guest,self.headers.get("X-Playback",""))
+                    host=secrets.compare_digest(self.headers.get("Authorization","").encode(),
+                                                ("Bearer "+s.host_key).encode())
+                    s.monitor.heartbeat(guest,self.headers.get("X-Playback",""),self.headers.get("X-Video-Height",""),
+                                        host=host,audio=self.headers.get("X-Audio-Only")=="1")
                 s.advance()
-                return self.reply(200, json.dumps(s.snapshot() if s.host_key else {"active_requests": len(s.active)}).encode())
+                return self.reply(200, json.dumps(s.snapshot()).encode())
             if name == "play.m3u":
                 playlist = f"#EXTM3U\n{s.public}/{s.token}/movie.ts\n".encode()
                 return self.reply(200, playlist, "audio/x-mpegurl")
+            quality=None
+            meter=None
+            if s.host_key and browser:
+                tagged=re.fullmatch(r'(v=[0-9]+(?:&q=(?:audio|480|720))?)&([gh])=([a-f0-9]{24})',query)
+                if tagged:
+                    query=tagged[1]
+                    meter=s.monitor.people.get(('host:' if tagged[2]=='h' else '')+tagged[3])
+                alternate=re.fullmatch(r'(v=[0-9]+)&q=(audio|480|720)',query)
+                if alternate:
+                    query,quality=alternate.groups()
             if s.host_key and browser and ((query and query != f"v={s.media_revision}")
                                           or (not query and s.media_revision != 0)):
                 return self.reply(404)
             path = s.path
+            if quality:
+                path=s.library.prep.variant_path(s.source_file(),quality)
+                if not path or not path.is_file() or path.is_symlink():
+                    return self.reply(404)
             direct = browser and path.suffix.lower() == ".mp4"
             if self.command == "HEAD" and not direct:
                 return self.headers_for(200, mime)
@@ -454,7 +578,7 @@ class Handler(BaseHTTPRequestHandler):
             s.active[self.connection] = (browser, proc)
         if direct:
             try:
-                self.send_mp4(path)
+                self.send_mp4(path,meter)
             except (BrokenPipeError, ConnectionResetError, TimeoutError):
                 pass
             finally:
@@ -481,7 +605,8 @@ class Handler(BaseHTTPRequestHandler):
                     engine.reap(proc)
                     print("stream", outcome, flush=True)
 
-    def send_mp4(self, path):
+    def send_mp4(self, path, meter=None):
+        mime="audio/mp4" if path.name.endswith(".audio.mp4") else "video/mp4"
         try:
             media = path.open("rb")
         except OSError:
@@ -506,7 +631,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.headers_for(416, "video/mp4", 0, True, f"bytes */{size}")
                 span = f"bytes {start}-{end}/{size}"
             remaining = end - start + 1
-            self.headers_for(206 if span else 200, "video/mp4", remaining, True, span)
+            self.headers_for(206 if span else 200, mime, remaining, True, span)
             if self.command == "HEAD":
                 return
             media.seek(start)
@@ -515,6 +640,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not block:
                     break
                 self.wfile.write(block)
+                if meter is not None:
+                    meter.add(len(block))
                 remaining -= len(block)
 
 
@@ -533,6 +660,8 @@ def serve():
         session.library.root = Path(root).resolve(strict=True)
         if env.get("SMB_MOVIES_ROOT"):
             session.library.smb = Path(env["SMB_MOVIES_ROOT"]).resolve(strict=True)
+        if env.get("SMB_TV_ROOT"):
+            session.library.smb_tv = Path(env["SMB_TV_ROOT"]).resolve(strict=True)
         if env.get("TV_ROOT"):
             session.library.tv = Path(env["TV_ROOT"]).resolve(strict=True)
         with session.lock:

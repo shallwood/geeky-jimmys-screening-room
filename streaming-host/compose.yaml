@@ -10,6 +10,9 @@ services:
     ports:
       - "${LISTEN_IP:-127.0.0.1}:${HOST_PORT:-9390}:9390"
     environment:
+      OPENSUBTITLES_API_KEY: ${OPENSUBTITLES_API_KEY:-}
+      OPENSUBTITLES_USERNAME: ${OPENSUBTITLES_USERNAME:-}
+      OPENSUBTITLES_PASSWORD: ${OPENSUBTITLES_PASSWORD:-}
       SUBTITLE_PROVIDER: ${SUBTITLE_PROVIDER:-}
       BOOTH_CACHE: /booth-cache
       BIND: 0.0.0.0
@@ -20,6 +23,7 @@ services:
       LOCAL_URL: ${LOCAL_URL:-}
     volumes:
       - booth-cache:/booth-cache
+      - caption-ipc:/caption-ipc:ro
       - type: bind
         source: ${MEDIA_DIR:?set MEDIA_DIR}
         target: /media
@@ -27,5 +31,23 @@ services:
         bind:
           create_host_path: false
 
+  caption-writer:
+    profiles: [captions]
+    build: .
+    command: ["python","-B","caption_writer.py"]
+    network_mode: none
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - caption-ipc:/caption-ipc
+      - type: bind
+        source: ${MEDIA_DIR:?set MEDIA_DIR}
+        target: /media
+        bind:
+          create_host_path: false
+
 volumes:
+  caption-ipc:
   booth-cache:

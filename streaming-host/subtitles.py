@@ -1,11 +1,13 @@
 """Room-scoped WebVTT. Only the booth resolves media paths."""
 import json
+import sys
 import os
 import re
 import subprocess
 import threading
 import time
 from pathlib import Path
+from urllib.error import URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler
 
@@ -114,12 +116,40 @@ def fetch(url,title,code,duration):
     return validate(data,duration)
 
 
+def failure_reason(exc):
+    status=getattr(exc,'code',None)
+    if status in (401,403):
+        return 'Subtitle service denied access.'
+    if status==406:
+        return 'Subtitle download limit reached.'
+    if status==429 or str(exc)=='Provider cooldown':
+        return 'Subtitle service is temporarily rate limited.'
+    if status:
+        return f'Subtitle service returned HTTP {status}.'
+    if type(exc) is LookupError:
+        return 'No matching subtitles found.'
+    if isinstance(exc,(URLError,TimeoutError,subprocess.TimeoutExpired)):
+        return 'Subtitle request failed or timed out.'
+    if isinstance(exc,(KeyError,IndexError,json.JSONDecodeError)):
+        return 'Unexpected subtitle service response.'
+    if isinstance(exc,(subprocess.CalledProcessError,ValueError)):
+        return 'Subtitle file or download link failed validation.'
+    return 'Subtitle lookup failed.'
+
+
 class Subtitles:
     def __init__(self,db):
         db.execute('CREATE TABLE IF NOT EXISTS caption_settings(id INTEGER PRIMARY KEY, languages TEXT)')
         row=db.execute('SELECT languages FROM caption_settings WHERE id=1').fetchone()
         self.languages=json.loads(row[0]) if row else ['en']
         self.url=os.getenv('SUBTITLE_PROVIDER','')
+        self.provider_status='Configured' if self.url else ''
+        self.opensubs=None
+        if not self.url and os.getenv('OPENSUBTITLES_API_KEY'):
+            from opensubtitles_api import Provider
+            self.opensubs=Provider()
+            self.url='opensubtitles'
+            self.provider_status='Configured · awaiting first lookup'
         self.lock=threading.Lock()
         self.entries={}
         self.jobs=[]
@@ -153,7 +183,7 @@ class Subtitles:
                 if not active:
                     return
                 self.entries.pop(next(iter(self.entries)))
-            entry=dict(duration=duration,options={},state={},data={},scanning=True)
+            entry=dict(duration=duration,options={},state={},data={},reasons={},scanning=True)
             self.entries[path]=entry
             self.enqueue(path,entry,None)
 
@@ -204,6 +234,7 @@ class Subtitles:
                                 self.enqueue(path,entry,lang)
                 continue
             data=None
+            reason="Could not read the local subtitle track."
             for src,index in entry['options'].get(code,[]):
                 try:
                     data=extract(src,index,entry['duration'])
@@ -212,21 +243,33 @@ class Subtitles:
                     continue
             if not data and self.url:
                 try:
-                    data=fetch(self.url,path.stem,code,entry['duration'])
-                except Exception:
-                    pass
+                    data=(self.opensubs.fetch(path,code,entry['duration']) if self.opensubs
+                          else fetch(self.url,path.stem,code,entry['duration']))
+                    try:
+                        import caption_writer
+                        caption_writer.send(path,code,data)
+                        self.provider_status='Last download saved beside video'
+                    except (OSError,ValueError) as exc:
+                        self.provider_status='Last download in memory only · check share permissions and writer'
+                        print('Downloaded subtitles available in memory only',type(exc).__name__,file=sys.stderr)
+                except Exception as exc:
+                    reason=failure_reason(exc)
+                    self.provider_status=f'{code.upper()} · {reason}'
+                    print('Subtitle provider',type(exc).__name__,getattr(exc,'code',''),code,reason,file=sys.stderr)
             with self.lock:
                 if self.entries.get(path) is entry:
                     entry['state'][code]='ready' if data else 'unavailable'
                     if data:
                         entry['data'][code]=data
+                    else:
+                        entry['reasons'][code]=reason
 
     def status(self,path):
         with self.lock:
             item=self.entries.get(path,{})
             states=dict.fromkeys(item.get('options',{}),'available')
             states.update(item.get('state',{}))
-            return dict(default=self.languages[0],states=states,scanning=item.get('scanning',False),
+            return dict(default=self.languages[0],states=states,reasons=dict(item.get('reasons',{})),scanning=item.get('scanning',False),
                         provider=bool(self.url),languages=list(CODES) if self.url else [])
 
     def get(self,path,code):

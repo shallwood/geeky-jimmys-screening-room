@@ -13,7 +13,7 @@ import uuid
 
 import engine
 import prepare
-from workers import publish, read, FORMATS
+from workers import publish, read, FORMATS, temp_free, free_bytes, space_needed
 
 
 def log(message):
@@ -26,7 +26,12 @@ def render(folder, req, roots, job):
         if path.suffix.lower() not in FORMATS or path.stat().st_size!=req['size']:
             raise ValueError('Source mismatch')
         with tempfile.TemporaryDirectory() as tmp:
+            required=free_bytes(req.get('required')) or space_needed(req['size'],False)
+            if shutil.disk_usage(tmp).free<required:
+                job['space_error']=True
+                raise OSError('Not enough temporary space')
             local = Path(tmp)/'ready.mp4'
+            job['quality']=req.get('quality')
             prepare.convert(path,local,job)
             job['uploading']=True
             log('Uploading to booth · '+path.name)
@@ -66,7 +71,7 @@ def movie_mounts():
         server,_,share=remote.split('@')[-1].lstrip('/').lower().partition('/')
         if share!='movies':
             continue
-        kind={os.getenv('SECONDARY_NAS','secondary'):'smb',os.getenv('PRIMARY_NAS','primary'):'movies'}.get(server.split('.')[0])
+        kind={os.getenv('SECONDARY_NAS','secondary').lower():'smb',os.getenv('PRIMARY_NAS','primary').lower():'movies'}.get(server.split('.')[0])
         if kind:
             result[kind]=Path(local.split(' (smbfs,')[0])
     return result
@@ -88,7 +93,7 @@ def serve(root,roots,name,hardware,refresh_movies=False):
                     refresh_at=time.monotonic()+10
                 mounted=[k for k,v in roots.items() if v.is_dir()]
                 try:
-                    publish(beacon,dict(name=name,roots=mounted,busy=bool(task)))
+                    publish(beacon,dict(name=name,renditions=True,roots=mounted,busy=bool(task),hardware=hardware,temp_free=temp_free()))
                 except OSError as exc:
                     if not task:
                         raise
@@ -132,7 +137,7 @@ def serve(root,roots,name,hardware,refresh_movies=False):
                         log(f"{stage} · {name} · {job['percent']}% · {int(now-started)}s · {title}")
                         last_report=now
                     if folder.is_dir():
-                        publish(folder/'status.json',{k:job[k] for k in ('percent','done','failed') if k in job})
+                        publish(folder/'status.json',{k:job[k] for k in ('percent','done','failed','space_error') if k in job})
                     job.pop('error_since',None)
                     if finished:
                         task=None
@@ -184,7 +189,7 @@ if __name__=='__main__':
     print('Watching',args.spool,'as',args.name,flush=True)
     try:
         roots=dict(movies=args.movies,tv=args.tv)
-        auto=sys.platform=='darwin' and bool(os.getenv('PRIMARY_NAS'))
+        auto=sys.platform=='darwin' and bool(os.getenv('PRIMARY_NAS')) and args.movies==Path('/Volumes/Movies')
         serve(args.spool,roots,args.name,hardware,refresh_movies=auto)
     except KeyboardInterrupt:
         pass

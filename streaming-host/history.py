@@ -49,6 +49,10 @@ class History:
         state = 'ended' if pos>=s.duration else closing or s.state
         if self.last == (state,pos):
             return
+        if state=='ended':
+            removed=s.library.prep.finish_low_copies(s.source_file())
+            if removed:
+                s.monitor.event(f'Cleared {removed} low-resolution copies at completion')
         stamp = int(time.time())
         source = str(s.catalog.get(s.title,s.path))
         try:

@@ -1,4 +1,8 @@
 *
+!media_info.py
+!opensubtitles_api.py
+!caption_writer.py
+!telemetry.py
 !engine.py
 !screening.py
 !watch.html
@@ -9,5 +13,14 @@
 !history.py
 
 !workers.py
+!worker_https.py
 !join.html
 !subtitles.py
+!manifest.webmanifest
+!install.js
+!sw.js
+!app-180.png
+!app-192.png
+!app-512.png
+
+!clean_titles.py

@@ -1,13 +1,27 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/app-180.png">
+<meta name="theme-color" content="#08101e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Booth Console">
+<script defer src="/install.js"></script>
 <title>Management Console | Screening Room</title><link rel="stylesheet" href="/style.css">
 <link rel="icon" href="/camera.svg" type="image/svg+xml">
 <header><img class="brand" src="/camera.svg" alt="">
 <div><h1>Management Console</h1><small>Host · Digital Projection Booth</small></div>
 <b id="live">Offline</b><span id="elapsed"></span></header>
+<div id="transport" role="group" aria-label="Room playback" hidden>
+<div class="transportInfo"><strong id="transportTitle"></strong><small id="transportTime"></small></div>
+<button data-control="restart" title="Restart title" aria-label="Restart title"><svg viewBox="0 0 24 24"><path d="M4 5h3v14H4zM20 5L8 12l12 7z"/></svg></button>
+<button data-control="toggle" aria-label="Play for everyone"><svg viewBox="0 0 24 24"><path id="transportIcon"/></svg></button>
+<button data-control="stop" title="Stop playback" aria-label="Stop playback"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>
+<button data-control="queue-next" title="Skip to next" aria-label="Skip to next"><svg viewBox="0 0 24 24"><path d="M17 5h3v14h-3zM4 5l12 7-12 7z"/></svg></button>
+</div>
 <form id="login" hidden><h2>Host sign-in</h2><p>Enter the private key from the console container.</p><input type="password" id="secret" autocomplete="current-password" required placeholder="Console login key" aria-label="Console login key"><button>Connect to booth</button><p id="fail" role="alert"></p></form>
+<a id="diskAlert" href="#storage" hidden></a>
 <div id="app" hidden>
-<nav><a href="#overview">⌂　Overview</a><a href="#library">▦　Catalogue</a><a href="#history">◷　Play history</a><a href="#player">▷　Playback</a><a href="#queue">☷　Queue</a><a href="#guests">♧　Guests</a><a href="#diagnostics">▥　Diagnostics</a><a href="#report">▤　Session report</a><a href="#settings">⚙　Settings</a><button id="logout">Sign out</button></nav>
+<nav><a href="#overview">⌂　Overview</a><a href="#library">▦　Catalogue</a><a href="#history">◷　Play history</a><a href="#player">▷　Playback</a><a href="#queue">☷　Queue</a><a href="#guests">♧　Guests</a><a href="#diagnostics">▥　Diagnostics</a><a href="#storage">◫　Storage</a><a href="#report">▤　Session report</a><a href="#settings">⚙　Settings</a><button id="logout">Sign out</button></nav>
 <section id="library" hidden>
 <div class="libraryHead"><div><h2>Catalogue</h2><small id="libCount"></small></div>
 <button id="scan">↻ Scan for new content</button></div>
@@ -24,12 +38,13 @@
 <main id="overview">
 <div class="col">
 <div id="cards"></div>
+<section id="storage"><h2>Storage <small id="diskStamp"></small></h2><div id="diskBody" class="pad">Waiting for booth disk readings…</div></section>
 <section id="diagnostics"><h2>Live resource usage <small>Last 5 minutes</small></h2><canvas width="1100" height="350" aria-label="Container CPU and outbound traffic over five minutes"></canvas>
 <div class="legend"><span>● CPU · % of one core</span><span>● Outbound · Mbps</span></div></section>
-<section id="player"><div class="art">▶</div><div class="details"><small id="caption">Now playing</small><h3 id="title">No active party</h3>
+<section id="player"><div class="art"><img id="poster" alt="" src="/app-180.png"></div><div class="details"><small id="caption">Now playing</small><h3 id="title">No active party</h3>
 <progress id="progress" max="1" value="0"></progress><div id="times"></div>
 <div class="controls"><button data-act="restart" title="Restart title" aria-label="Restart title">⏮</button><button id="toggle">▶</button><button data-act="stop" title="Stop playback" aria-label="Stop playback">■</button><button data-act="queue-next" title="Skip to next" aria-label="Skip to next">⏭</button></div></div></section>
-<div class="pad" id="roomControls" hidden><strong id="joinCode" hidden></strong><button id="endSession" hidden>End Session</button></div>
+<div class="pad" id="roomControls" hidden><strong id="joinCode" hidden></strong><button id="watchHost" disabled>Watch as host</button><button id="copyHost" title="Private link gives full playback control" disabled>Copy host link</button><button id="endSession" hidden>End Session</button></div>
 <section id="history"><h2>Play history <small>Last 100 plays</small></h2><div id="plays"></div></section>
 <section id="report"><h2>Session statistics</h2><div id="stats"></div></section>
 </div>
@@ -37,11 +52,11 @@
 <section id="queue"><h2>Playback queue <small id="count"></small></h2><div class="activity" id="queueWorkers"></div><div id="items"></div><div id="pending"></div>
 <div class="pad"><input type="search" id="quick" placeholder="Quick select a title…" aria-label="Quick select"><select id="catalog" aria-label="Movie title"></select><button id="add">＋ Add content to queue</button>
 <label>Automatic playback <input type="checkbox" role="switch" id="auto"></label>
-<button id="watchNow">Watch in browser</button><button id="invite">Copy guest link</button><input id="link" readonly hidden aria-label="Guest link"></div></section>
+<button id="watchNow">Watch as guest</button><button id="invite">Copy guest link</button><input id="link" readonly hidden aria-label="Guest link"></div></section>
 <section id="guests"><h2>Guest activity <small id="connected"></small></h2><div id="people"></div></section>
 <section><h2>Live activity log</h2><div id="events"></div></section>
 <button id="export">⇩　Export session report (CSV)</button>
-<section id="settings"><h2>Settings</h2>
+<section id="settings"><h2>Settings</h2><button id="installApp" type="button" hidden>Install Booth Console</button>
 <div class="pad"><strong>Subtitle preparation</strong>
 <small>Prepare the default language and up to three others. Guests start with subtitles off.</small>
 <div id="subtitleLanguages"></div><button id="saveSubtitles">Save languages</button>
