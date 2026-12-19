@@ -1,0 +1,4 @@
+services:
+  screening-stream:
+    volumes:
+      - /var/lib/screening-gpu:/var/lib/screening-gpu:ro

@@ -11,12 +11,13 @@ def source(root, relative):
     return path
 
 
-def remux(path, browser):
+def remux(path, browser, start=0):
+    seek = ["-ss", str(start)] if start > 0 else []
     mux = (["-movflags", "empty_moov+default_base_moof+frag_keyframe",
             "-frag_duration", "1000000", "-f", "mp4"] if browser
            else ["-f", "mpegts"])
     return subprocess.Popen(
-        ["ffmpeg", "-nostdin", "-loglevel", "error", "-re", "-i", str(path),
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-re", *seek, "-i", str(path),
          "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", *mux, "pipe:1"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
 

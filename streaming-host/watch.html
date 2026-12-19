@@ -7,48 +7,20 @@
 body{margin:0;background:#101016;color:#eeeaf9;font:16px system-ui}
 main{max-width:1100px;margin:auto;padding:3vw}
 video{display:block;background:black;width:100%;max-height:75vh;aspect-ratio:16/9;border-radius:10px}
-nav{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0}
-a,button{font:600 15px system-ui;color:white;background:#333040;border:none;padding:12px 17px;border-radius:9px;text-decoration:none;cursor:pointer}
-a{background:#7041cf}
 p{font-size:14px;color:#bcb7cb}
 strong{color:#d2bbff}
-input{width:95%;padding:8px}
 video:fullscreen{height:100%;max-height:none;object-fit:contain;border-radius:0}
 video:-webkit-full-screen{height:100%;max-height:none;object-fit:contain;border-radius:0}
 </style>
 <main>
 <h2><img id="cover" hidden width="48" alt=""> <span id="movieTitle">Screening Room</span></h2>
 <video controls autoplay playsinline src="movie.mp4"></video>
-<nav><a id="vlc" href="play.m3u" download="ScreeningRoom.m3u">▶ Play in VLC</a>
-<button id="copy">Copy VLC link</button></nav>
 <strong id="player" role="status">Loading video…</strong>
 <p id="host">Checking stream…</p>
-<p id="hint">Open the downloaded playlist in VLC. Playback starts from the beginning.</p>
-<input aria-label="VLC link" readonly hidden>
 </main>
 <script>
 const el = id => document.getElementById(id);
 const video = document.querySelector('video');
-const stream = new URL('movie.ts', location.href);
-const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-if (ios) {
-  el('vlc').removeAttribute('download');
-  el('vlc').href = 'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(stream.href);
-  el('hint').textContent = 'VLC opens from the beginning. If it does not open, copy the link into VLC.';
-}
-el('vlc').onclick = () => video.pause();
-el('copy').onclick = async () => {
-  try {
-    await navigator.clipboard.writeText(stream.href);
-    el('copy').textContent = 'Link copied';
-  } catch {
-    const field = document.querySelector('input');
-    field.value = stream.href;
-    field.hidden = false;
-    field.select();
-  }
-};
 function update() {
   const label = video.error ? 'Playback failed · media error ' + video.error.code :
     video.ended ? 'Finished' : video.paused ? 'Paused · press Play to start' :

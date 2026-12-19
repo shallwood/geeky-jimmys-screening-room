@@ -1,5 +1,9 @@
 """Private mTLS API and five-second container metrics."""
 import re
+import hashlib
+import subprocess
+import queue
+import stat
 import shutil
 import sqlite3
 import csv
@@ -50,6 +54,138 @@ def disk_status(path):
         return None
     level='critical' if free<3*1024**3 else 'low' if free<10*1024**3 or free<total*.1 else 'ok'
     return dict(total=total,used=used,free=free,level=level)
+
+
+CACHE_FILE = re.compile(r'([a-f0-9]{64})(?:\.(audio|480|720))?\.mp4')
+
+
+class CacheDimensions:
+    """Probe at most one cached video at a time, outside the session lock."""
+    def __init__(self):
+        self.values={}
+        self.jobs=queue.Queue(maxsize=128)
+        threading.Thread(target=self.run,daemon=True,name='cache-dimensions').start()
+
+    def get(self,key,path):
+        if key not in self.values and not self.jobs.full():
+            self.values[key]=None
+            self.jobs.put_nowait((key,path))
+        return self.values.get(key)
+
+    def run(self):
+        while True:
+            key,path=self.jobs.get()
+            value=None
+            try:
+                if path.is_file() and not path.is_symlink():
+                    raw=subprocess.check_output(['ffprobe','-v','error','-protocol_whitelist','file',
+                        '-select_streams','V:0','-show_entries','stream=width,height',
+                        '-of','csv=p=0:s=x',str(path)],timeout=6,stderr=subprocess.DEVNULL)
+                    match=re.fullmatch(rb'([1-9]\d*)x([1-9]\d*)',raw.strip())
+                    if match:
+                        value='×'.join(n.decode() for n in match.groups())
+            except (OSError,subprocess.SubprocessError):
+                pass
+            self.values[key]=value
+            self.jobs.task_done()
+
+
+def cache_inventory(s, target_id=None, lock=None):
+    """Under the room lock, resolve opaque IDs only from completed cache files."""
+    lib=s.library
+    prep=lib.prep
+    cache=prep.cache
+    if not cache or not cache.is_dir() or cache.is_symlink():
+        return 409,'Media cache unavailable'
+    if not hasattr(s.monitor,'dimensions'):
+        s.monitor.dimensions=CacheDimensions()
+    records={row['title']:row for row in lib.records or []}
+    sources={p:t for t,p in s.catalog.items()}
+    keys={path.stem:src for src,path in prep.keys.items() if path.parent==cache}
+    queued={p for _,p in prep.pending}
+    for title,path,_ in s.queue:
+        queued.update((path,s.catalog.get(title)))
+    working=set()
+    if prep.job.get('busy'):
+        working.update((prep.job.get('source'),s.catalog.get(prep.job.get('title'))))
+    if prep.ahead and not prep.ahead['done'].is_set():
+        working.add(prep.ahead['source'])
+    busy_keys={p.name[:64] for p,j in prep.variants.items() if not j.get('finished')}
+    active={s.path,s.source_file()} if s.token or s.active else set()
+    active.update(prep.private_sources)
+    items=[]
+    for path in cache.iterdir():
+        match=CACHE_FILE.fullmatch(path.name)
+        if not match:
+            continue
+        try:
+            st=path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or path in sources:
+            continue
+        key,q=match.groups()
+        src=keys.get(key)
+        title=sources.get(src)
+        info=records.get(title,{})
+        label=title or 'Unmatched copy · '+key[:12]
+        group=info.get('group') or 'Standalone movies'
+        if not title:
+            group='Outside current catalogue'
+        elif info.get('kind')=='show':
+            season=info.get('season')
+            group=(info.get('group') or 'TV')+(' · Season '+str(season) if season is not None else ' · Unknown season')
+        base=cache/(key+'.mp4')
+        related={path,base}
+        if src is not None:
+            related.add(src)
+        reason=''
+        if lib.info['running']:
+            reason='Scanning'
+        elif related & active:
+            reason='In use'
+        elif related & working or key in busy_keys:
+            reason='Preparing'
+        elif related & queued:
+            reason='Queued'
+        elif not title and (not lib.records or prep.job.get('busy')):
+            reason='Waiting for catalogue or preparation'
+        fingerprint=(path.name,st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns,label)
+        uid=hashlib.sha256(repr(fingerprint).encode()).hexdigest()
+        if target_id is not None:
+            if target_id!=uid:
+                continue
+            with prep.cache_guard:
+                fresh=path.lstat()
+                if fresh!=st or fresh.st_ctime_ns!=st.st_ctime_ns:
+                    return 409,'Copy changed. Refresh Storage.'
+                locked=prep.locked(path)
+                if lock is not None:
+                    marker=path.with_suffix('.mp4.lock')
+                    if lock and not locked:
+                        with marker.open('xb'):
+                            pass
+                    elif not lock and locked:
+                        marker.unlink()
+                    s.monitor.event(('Locked' if lock else 'Unlocked')+' cached copy · '+label+' · '+(q or 'Main'))
+                    return 200,dict(locked=lock)
+                if locked or reason:
+                    return 409,'Protected copy · '+(reason or 'Locked')
+                path.unlink()
+            s.monitor.dimensions.values.pop(uid,None)
+            if src is not None and prep.ready.get(src)==path:
+                prep.ready.pop(src)
+            prep.variants.pop(path,None)
+            lib.bump()
+            lib.detail_revision+=1
+            s.monitor.event('Removed cached copy · '+label+' · '+(q or 'Main'))
+            return 200,dict(removed=st.st_size)
+        resolution=None if q=='audio' else s.monitor.dimensions.get(uid,path)
+        items.append(dict(id=uid,title=label,group=group,resolution=resolution,source=info.get('source',''),
+                          quality=q or 'main',size=st.st_size,locked=prep.locked(path),protected=reason))
+    if target_id is not None:
+        return 409,'Copy changed or already removed. Refresh Storage.'
+    return 200,dict(items=items)
 
 
 def storage_snapshot(s):
@@ -230,8 +366,44 @@ class Monitor:
 
 def dispatch(s, obj):
     action = obj.get('action')
+    if action=='library-folders':
+        try:
+            return 200,dict(folders=s.library.folders(obj.get('mount'),obj.get('folder')))
+        except (ValueError,OSError,RuntimeError):
+            return 400,'Cannot browse this folder. Check the mount.'
     with s.lock:
+        if action in ('private-list','private-create','private-end'):
+            return s.private.manage(obj)
+        if action=='library-save':
+            lib=s.library
+            if obj.get('revision')!=lib.location_revision:
+                return 409,'Locations changed. Reload Settings.'
+            rows=obj.get('locations')
+            try:
+                lib.validate_locations(rows)
+            except ValueError as exc:
+                return 400,str(exc)
+            if not lib.start(s,rows):
+                return 409,'Wait for the current scan to finish.'
+            return 200,s.monitor.view(s)
         s.advance()
+        if action in ('cache-list','cache-delete','cache-lock'):
+            lock=obj.get('locked') if action=='cache-lock' else None
+            if action=='cache-lock' and type(lock) is not bool:
+                return 400,'Choose lock or unlock'
+            uid=obj.get('id') if action!='cache-list' else None
+            if action!='cache-list' and (not isinstance(uid,str) or not re.fullmatch('[a-f0-9]{64}',uid)):
+                return 400,'Invalid cache selection'
+            try:
+                code,result=cache_inventory(s,uid,lock)
+            except OSError:
+                return 409,'Cache unavailable or changed. Refresh Storage.'
+            if uid and code==200:
+                try:
+                    s.monitor.storage=storage_snapshot(s)
+                except OSError:
+                    s.monitor.storage=None
+            return code,result
         if action=='artwork':
             _,key,image=s.metadata.get(s.source_file())
             if s.token and image and key==obj.get('key'):
@@ -245,7 +417,7 @@ def dispatch(s, obj):
             s.prepare_captions()
             return 200,s.monitor.view(s)
         if action=='remove-pending':
-            if not s.library.prep.remove_pending(obj.get('index'),obj.get('pending_id')):
+            if not s.library.prep.remove_pending(obj.get('index'),obj.get('pending_id'),s):
                 return 409,'Queue changed. Try again.'
             s.monitor.event('Skipped pending title')
             return 200,s.monitor.view(s)
@@ -399,6 +571,10 @@ def start(s):
             time.sleep(.5)
             with s.lock:
                 s.advance()
+                try:
+                    s.private.tick()
+                except Exception as exc:
+                    print('Private screening update failed',type(exc).__name__,flush=True)
                 if time.monotonic()>=cleanup:
                     delay=s.library.prep.expire_watched(s)
                     cleanup=time.monotonic()+delay

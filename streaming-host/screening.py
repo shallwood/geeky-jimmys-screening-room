@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import engine
 import booth
+import private_screenings
 import catalogue
 import history
 import subtitles
@@ -53,6 +54,7 @@ class Session:
         self.auto = True
         self.token = ""
         self.active = {}
+        self.vlc_token = ""
         self.host_key = ""
         self.admin = secrets.token_urlsafe(32)
         self.catalog = {**(catalog or {}), title: path}
@@ -65,6 +67,11 @@ class Session:
         self.basic = False
         self.opening_limit = None
         self.library = catalogue.Catalogue(self.catalog)
+        self.history.db.execute('CREATE TABLE IF NOT EXISTS library_settings(id INTEGER PRIMARY KEY CHECK(id=1), locations TEXT NOT NULL)')
+        saved=self.history.db.execute('SELECT locations FROM library_settings WHERE id=1').fetchone()
+        if saved:
+            self.library.locations=json.loads(saved[0])
+        self.private = private_screenings.Screenings(self)
         self.queue = []
         self.media_revision = 0
         self.seek_revision = 0
@@ -89,7 +96,7 @@ class Session:
 
     def prepare_captions(self):
         if self.host_key:
-            self.library.prep.request_variant(self.source_file(),'audio')
+            self.library.prep.request_variant(self.source_file(),'audio',self.title)
             self.metadata.prepare(self.source_file(),refresh=True)
             self.captions.prepare(self.source_file(),self.duration,active=True)
 
@@ -116,7 +123,7 @@ class Session:
             if not self.library.start(self):
                 return 409,'Scan already running or no media mount'
         elif action=="queue-cancel":
-            if not prep.remove_pending(payload.get('index'),payload.get('pending_id')):
+            if not prep.remove_pending(payload.get('index'),payload.get('pending_id'),self):
                 return 409,'Queue changed. Please try again.'
         elif action=="queue-dismiss":
             title=payload.get('title')
@@ -207,7 +214,7 @@ class Session:
         if not self.host_key or not self.queue or (not force and (not self.auto or self.state != "ended")):
             return
         self.history.save(self,"skipped")
-        self.library.prep.stop_variants()
+        self.library.prep.stop_variants(keep_audio=True)
         self.disconnect_media()
         self.opening_limit=None
         self.title, self.path, self.duration = self.queue.pop(0)
@@ -251,9 +258,9 @@ class Session:
         self.monitor.event("Playback · "+self.state)
         return 200, self.snapshot()
 
-    def clear(self):
+    def clear(self,keep_audio=False):
         self.history.save(self,"stopped")
-        self.library.prep.stop_variants()
+        self.library.prep.stop_variants(keep_audio=keep_audio)
         self.history.active = self.history.last = None
         self.basic = False
         self.opening_limit=None
@@ -266,6 +273,7 @@ class Session:
         self.disconnect_media()
 
     def disconnect_media(self):
+        self.vlc_token = ""
         for conn, (_, proc) in self.active.items():
             try:
                 conn.shutdown(socket.SHUT_RDWR)
@@ -279,6 +287,16 @@ class Session:
         with self.lock:
             if action in ("pause", "resume"):
                 return self.control(action)
+            if action == "vlc":
+                if not self.token or self.state == "ended":
+                    return 409, "No active video"
+                if self.host_key and not self.vlc_token:
+                    self.vlc_token = secrets.token_urlsafe(32)
+                base = (self.local if self.local_only else self.public) + "/" + (self.vlc_token or self.token)
+                links = {"vlc": base + "/movie.ts"}
+                if not self.local_only:
+                    links["playlist"] = base + "/play.m3u"
+                return 200, links
             if action == "list":
                 return 200, list(self.catalog)
             if action == "status":
@@ -293,7 +311,8 @@ class Session:
                     self.room = self.room_host = self.join_code = ""
                     self.join_failures.clear()
                 self.library.prep.cancel()
-                self.captions.clear()
+                if not self.library.prep.private_sources:
+                    self.captions.clear()
                 if self.token:
                     self.monitor.sample(self)
                     self.monitor.event("Playback stopped" if self.room else "Session ended")
@@ -339,7 +358,7 @@ class Session:
                 except sqlite3.Error:
                     return 503, "Could not save room"
                 self.room,self.room_host,self.join_code = room
-            self.clear()
+            self.clear(keep_audio=action=="stream" and party)
             if action == "stream":
                 self.title, self.path = title, path
             self.auto = True
@@ -361,6 +380,7 @@ class Session:
             if not local:
                 self.metadata.prepare(self.source_file(),refresh=True)
                 links["browser"] = base + "/watch"
+                links["playlist"] = base + "/play.m3u"
             return 200, links
 
 
@@ -424,6 +444,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         s = self.server.session
         if not self.server.management:
+            if self.path.startswith('/private/'):
+                return s.private.serve(self,PARTY)
             if self.path in ("/join","/join/"):
                 return self.join(True)
             parts = self.path.split("/")
@@ -433,7 +455,7 @@ class Handler(BaseHTTPRequestHandler):
                             or parts[3]!=str(s.media_revision) or self.headers.get('X-Quality')!='1'
                             or s.state=='ended' or parts[4] not in ('480','720')):
                         return self.reply(404)
-                    ok=s.library.prep.request_variant(s.source_file(),parts[4])
+                    ok=s.library.prep.request_variant(s.source_file(),parts[4],s.title)
                 return self.reply(202 if ok else 409)
             if len(parts)==5 and parts[2]=='subtitles':
                 with s.lock:
@@ -489,6 +511,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         s = self.server.session
+        if not self.server.management and self.path.startswith('/private/'):
+            return s.private.serve(self,PARTY)
         path_only, _, query = self.path.partition("?")
         if not self.server.management and path_only=="/":
             self.send_response(302)
@@ -523,7 +547,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200,PARTY,"text/html; charset=utf-8")
                 if name == "status":
                     return self.reply(200,b'{"state":"lobby"}')
-            if (not s.token or not secrets.compare_digest(token.encode(), s.token.encode())
+            party_vlc = (s.host_key and s.vlc_token and name in ("movie.ts", "play.m3u")
+                         and secrets.compare_digest(token.encode(), s.vlc_token.encode()))
+            if party_vlc and s.state == "ended":
+                return self.reply(404)
+            if not party_vlc and (not s.token or not secrets.compare_digest(token.encode(), s.token.encode())
                     or name not in ("artwork","movie.ts", "movie.mp4", "watch", "status", "play.m3u")
                     or (s.host_key and name in ("movie.ts", "play.m3u"))
                     or (s.local_only and name != "movie.ts")):
@@ -545,7 +573,7 @@ class Handler(BaseHTTPRequestHandler):
                 s.advance()
                 return self.reply(200, json.dumps(s.snapshot()).encode())
             if name == "play.m3u":
-                playlist = f"#EXTM3U\n{s.public}/{s.token}/movie.ts\n".encode()
+                playlist = f"#EXTM3U\n{s.public}/{token}/movie.ts\n".encode()
                 return self.reply(200, playlist, "audio/x-mpegurl")
             quality=None
             meter=None
@@ -569,10 +597,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "HEAD" and not direct:
                 return self.headers_for(200, mime)
             # Browsers can overlap probes and range reads. Reserve VLC capacity.
-            if sum(kind == browser for kind, _ in s.active.values()) >= (24 if s.host_key else 4 if browser else 2):
+            if sum(kind == browser for kind, _ in s.active.values()) >= (2 if not browser else 24 if s.host_key else 4):
                 return self.reply(429)
             try:
-                proc = None if direct else engine.remux(path, browser)
+                proc = None if direct else engine.remux(path, browser, s.position() if party_vlc else 0)
             except OSError:
                 return self.reply(503)
             s.active[self.connection] = (browser, proc)
@@ -658,6 +686,8 @@ def serve():
     with ThreadingHTTPServer(ADMIN, Handler) as admin, ThreadingHTTPServer(
             (env.get("BIND", "127.0.0.1"), int(env.get("PORT", "9390"))), Handler) as media:
         session.library.root = Path(root).resolve(strict=True)
+        if env.get("EXTRA_LIBRARY_ROOT"):
+            session.library.extra=Path(env["EXTRA_LIBRARY_ROOT"]).resolve(strict=True)
         if env.get("SMB_MOVIES_ROOT"):
             session.library.smb = Path(env["SMB_MOVIES_ROOT"]).resolve(strict=True)
         if env.get("SMB_TV_ROOT"):
@@ -689,7 +719,7 @@ def serve():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", nargs="?", choices=["serve", "list", "status", "stop", "end-session", "reset", "pause", "resume"])
+    parser.add_argument("action", nargs="?", choices=["serve", "vlc", "list", "status", "stop", "end-session", "reset", "pause", "resume"])
     parser.add_argument("--stream")
     parser.add_argument("--party", action="store_true")
     parser.add_argument("--local", action="store_true")

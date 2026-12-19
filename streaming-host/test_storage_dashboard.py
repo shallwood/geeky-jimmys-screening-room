@@ -56,3 +56,96 @@ class StorageDashboard(TestCase):
                 snap=booth.storage_snapshot(s)
                 self.assertEqual(snap['due_count'],0)
                 self.assertEqual(snap['next_due'],old+92*3600)
+
+    def test_cache_controls(self):
+        from screening import Session
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            src=root/'episode.mkv'
+            src.write_bytes(b'original')
+            s=Session('Pilot',src,'https://example.invalid')
+            self.addCleanup(s.history.db.close)
+            lib=s.library
+            lib.records=[dict(title='Pilot',kind='show',group='Show',season=2)]
+            prep=lib.prep
+            prep.cache=root
+            prep.keys,_=prep.lookup(s.catalog)
+            main=prep.keys[src]
+            main.write_bytes(b'main')
+            prep.ready[src]=main
+            audio=prep.variant_path(src,'audio')
+            audio.write_bytes(b'audio')
+            main.with_suffix('.480.mp4').symlink_to(src)
+            main.with_suffix('.partial.mp4').touch()
+            def listing():
+                return {r['quality']:r for r in booth.dispatch(s,{'action':'cache-list'})[1]['items']}
+            def delete(uid):
+                return booth.dispatch(s,{'action':'cache-delete','id':uid})[0]
+            with patch('booth.subprocess.check_output',return_value=b'1920x800\n'):
+                rows=listing()
+                s.monitor.dimensions.jobs.join()
+            self.assertEqual(set(rows),{'main','audio'})
+            self.assertEqual(listing()['main']['resolution'],'1920×800')
+            self.assertEqual(rows['main']['group'],'Show · Season 2')
+            self.assertEqual(rows['audio']['size'],5)
+            uid=rows['main']['id']
+            self.assertEqual(delete(str(src)),400)
+            s.queue=[('Pilot',main,100)]
+            self.assertEqual(listing()['audio']['protected'],'Queued')
+            self.assertEqual(delete(uid),409)
+            s.queue=[]
+            prep.variants[audio]={'finished':False}
+            self.assertEqual(delete(uid),409)
+            prep.variants.clear()
+            s.token='active'
+            self.assertEqual(delete(uid),409)
+            s.token=''
+            self.assertEqual(delete(rows['audio']['id']),200)
+            self.assertTrue(main.exists())
+            self.assertEqual(delete(uid),200)
+            self.assertNotIn(src,prep.ready)
+            self.assertEqual(delete(uid),409)
+            self.assertEqual(src.read_bytes(),b'original')
+
+    def test_persistent_locks(self):
+        from screening import Session
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            src=root/'film.mkv'
+            src.touch()
+            def session():
+                s=Session('Film',src,'https://example.invalid')
+                self.addCleanup(s.history.db.close)
+                prep=s.library.prep
+                prep.cache=root
+                prep.keys,prep.ready=prep.lookup(s.catalog)
+                return s
+            s=session()
+            base=s.library.prep.keys[src]
+            old=int(time.time())-80*3600
+            for suffix in ('.mp4','.audio.mp4','.480.mp4','.720.mp4'):
+                path=base.with_suffix(suffix)
+                path.touch()
+                os.utime(path,(old,old))
+            def listing():
+                return {i['quality']:i for i in booth.dispatch(s,dict(action='cache-list'))[1]['items']}
+            def lock(uid,value):
+                return booth.dispatch(s,dict(action='cache-lock',id=uid,locked=value))[0]
+            s.queue=[('Film',base,100)]
+            rows=listing()
+            self.assertEqual(lock(rows['main']['id'],'false'),400)
+            for q in ('main','audio','480'):
+                self.assertEqual(lock(rows[q]['id'],True),200)
+            s=session()
+            prep=s.library.prep
+            self.assertTrue(listing()['main']['locked'])
+            self.assertEqual(booth.dispatch(s,dict(action='cache-delete',id=rows['main']['id']))[0],409)
+            self.assertEqual(prep.finish_low_copies(src),1)
+            s.history.db.execute('INSERT INTO plays(source,updated,state) VALUES(?,?,?)',(str(src),old,'ended'))
+            self.assertEqual(booth.storage_snapshot(s)['due_count'],0)
+            prep.expire_watched(s)
+            self.assertEqual(set(listing()),{'main','audio','480'})
+            self.assertEqual(lock(rows['audio']['id'],False),200)
+            prep.expire_watched(s)
+            self.assertEqual(set(listing()),{'main','480'})
+            s.monitor.dimensions.jobs.join()

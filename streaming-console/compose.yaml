@@ -15,6 +15,9 @@ services:
       booth-keys:
         condition: service_completed_successfully
     environment:
+      MAILJET_API_KEY: ${MAILJET_API_KEY:-${MJ_APIKEY_PUBLIC:-}}
+      MAILJET_SECRET_KEY: ${MAILJET_SECRET_KEY:-${MAILJET_API_SECRET:-${MJ_APIKEY_PRIVATE:-}}}
+      MAILJET_FROM_EMAIL: ${MAILJET_FROM_EMAIL:-${MAILJET_FROM:-}}
       BOOTH_TLS: /tls
       BOOTH_FAST_START: "${BOOTH_FAST_START:-1}"
       BOOTH_WORKERS: /workers

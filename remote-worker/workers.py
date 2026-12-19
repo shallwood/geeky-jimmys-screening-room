@@ -12,7 +12,7 @@ import uuid
 
 import engine
 
-MEDIA_ROOTS={'movies':Path('/media'),'tv':Path('/tv'),'smb':Path('/smb-movies'),'smb-tv':Path('/smb-tv')}
+MEDIA_ROOTS={'movies':Path('/media'),'tv':Path('/tv'),'smb':Path('/smb-movies'),'smb-tv':Path('/smb-tv'),'extra':Path('/libraries')}
 
 FORMATS = {'.mp4','.mkv','.mov','.m4v','.avi','.ts','.m2ts','.webm','.mpg','.mpeg','.wmv','.flv','.ogv'}
 

@@ -42,3 +42,7 @@ Only the two browser origins belong on the public proxy. The Mac initiates conne
 SQLite history and room credentials live in booth-cache. A restart can interrupt playback and lose the in-memory queue. The operator can resume a saved title. End Session revokes room access. Console authentication is separate and resets on console restart.
 
 The cache key includes source path, size and modification time. Completed titles lose their 480p and 720p copies immediately. High and audio copies become eligible after 72 hours. A periodic pass checks history and protects active work. See [storage and recovery](docs/OPERATIONS.md) and [worker recovery](streaming-host/HTTPS-WORKERS.md).
+
+## Private screenings
+
+The booth stores two independent viewer positions and bearer links in SQLite. Each title uses the shared manual preparation lane and audio queue. The private player reports its position every two seconds and on playback changes. A ten-second heartbeat timeout marks it disconnected. A restart revalidates catalogue fingerprints and media before serving saved links. The main room clock and queue remain separate.

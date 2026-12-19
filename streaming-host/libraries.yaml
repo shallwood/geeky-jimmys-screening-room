@@ -1,0 +1,19 @@
+services:
+  screening-stream:
+    environment:
+      LIBRARY_PATH_EXTRA: ${LIBRARY_DIR}
+      EXTRA_LIBRARY_ROOT: /libraries
+    volumes:
+      - type: bind
+        source: ${LIBRARY_DIR:?set LIBRARY_DIR}
+        target: /libraries
+        read_only: true
+        bind:
+          create_host_path: false
+  caption-writer:
+    volumes:
+      - type: bind
+        source: ${LIBRARY_DIR:?set LIBRARY_DIR}
+        target: /libraries
+        bind:
+          create_host_path: false

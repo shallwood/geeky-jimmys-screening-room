@@ -4,6 +4,7 @@
 
 | Credential | Grants | How to revoke |
 | --- | --- | --- |
+| Private screening link | Watch and seek one title, request captions and qualities | End that private session or wait for expiry |
 | Guest link or six-digit code | Watch the room and control personal playback | End Session |
 | Host viewer link | Control playback and the shared queue | End Session |
 | Console key | Sign in as an operator | Restart screening-console to rotate the key and invalidate logins |

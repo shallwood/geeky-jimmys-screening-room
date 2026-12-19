@@ -14,6 +14,21 @@ from test_host import request
 
 
 class Quality(unittest.TestCase):
+    def test_skip_duplicate_preserves_current_audio(self):
+        src=Path('test-media/sample.mp4')
+        s=Session('Clip',src,'https://example.invalid')
+        s.token='active'
+        prep=s.library.prep
+        prep.keys[src]=Path('cache.mp4')
+        path=prep.variant_path(src,'audio')
+        job=prep.variants[path]=dict(quality='audio')
+        prep.pending=[('Clip',src)]
+        self.assertTrue(prep.remove_pending(0,prep.pending_id,s))
+        self.assertIs(prep.variants[path],job)
+        self.assertFalse(job.get('cancelled'))
+        prep.stop_variants()
+        self.assertTrue(job['cancelled'])
+
     def test_video_during_audio(self):
         with tempfile.TemporaryDirectory() as tmp:
             prep=prepare.Preparation()
@@ -23,6 +38,8 @@ class Quality(unittest.TestCase):
             video={q:threading.Event() for q in ('480','720')}
             release=threading.Event()
             def encode(*args):
+                args[2]['percent']=38
+                args[2]['performance']={'speed':2.5}
                 audio.set()
                 release.wait(5)
             def dispatch(*args):
@@ -30,8 +47,12 @@ class Quality(unittest.TestCase):
                 release.wait(5)
             with patch.object(prepare,'convert',encode), patch.object(prepare,'dispatch',side_effect=dispatch) as calls:
                 try:
-                    prep.request_variant(src,'audio')
+                    prep.request_variant(src,'audio','Demo')
                     self.assertTrue(audio.wait(2))
+                    job=prep.status()['quality_jobs'][0]
+                    self.assertEqual((job['title'],job['percent'],job['quality']),('Demo',38,'audio'))
+                    self.assertEqual(job['performance']['speed'],2.5)
+                    self.assertGreaterEqual(job['elapsed'],0)
                     prep.request_variant(src,'480')
                     self.assertTrue(video['480'].wait(2))
                     prep.request_variant(src,'720')

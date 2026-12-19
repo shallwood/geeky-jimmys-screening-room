@@ -24,6 +24,10 @@ class Pair(unittest.TestCase):
                 prep.cache=root
                 prep.keys,_=prep.lookup(s.catalog)
                 started,second,release=[threading.Event() for _ in range(3)]
+                audio=[]
+                def encode(src,dest,job):
+                    audio.append(src)
+                    dest.touch()
                 def handoff(src,dest,job,mode):
                     job.update(assigned='MacBook' if src==a else 'Mini',percent=25)
                     if src==a:
@@ -34,7 +38,7 @@ class Pair(unittest.TestCase):
                         second.set()
                     dest.touch()
                     return True
-                with patch.object(prepare.workers,'pool',return_value=root),patch.object(prepare.workers,'request',side_effect=handoff) as requests,patch.object(prepare,'inspect',return_value=(0,False,False)),patch.object(prepare.engine,'duration',return_value=100),patch.object(s.metadata,'prepare'),patch.object(s.captions,'prepare'),patch.object(s.monitor,'view',return_value={}):
+                with patch.object(prepare,'convert',side_effect=encode),patch.object(prepare.workers,'pool',return_value=root),patch.object(prepare.workers,'request',side_effect=handoff) as requests,patch.object(prepare,'inspect',return_value=(0,False,False)),patch.object(prepare.engine,'duration',return_value=100),patch.object(s.metadata,'prepare'),patch.object(s.captions,'prepare'),patch.object(s.monitor,'view',return_value={}):
                     with s.lock:
                         if mode=='prepare-selection':
                             self.assertEqual(prep.start(s,mode,[0,1])[0],200)
@@ -47,6 +51,12 @@ class Pair(unittest.TestCase):
                                 self.assertEqual(prep.select(s,[1],False)[0],200)
                         self.assertTrue(second.wait(2))
                         self.assertTrue(prep.ahead['done'].wait(2))
+                        for _ in range(100):
+                            if prep.variant_path(b,'audio').is_file():
+                                break
+                            threading.Event().wait(.01)
+                        self.assertEqual(audio,[a,b])
+                        self.assertTrue(prep.variant_path(b,'audio').is_file())
                         self.assertIn(b,prep.ready)
                         self.assertEqual(s.queue,[])
                     finally:
@@ -56,6 +66,7 @@ class Pair(unittest.TestCase):
                             break
                         threading.Event().wait(.02)
                     self.assertFalse(prep.job['busy'])
+                    self.assertEqual(audio,[a,b])
                     self.assertEqual(requests.call_count,2)
                     self.assertEqual(set(prep.ready),{a,b})
                     self.assertEqual([t for t,_,_ in s.queue],[] if mode=='prepare-selection' else ['First','Second'])

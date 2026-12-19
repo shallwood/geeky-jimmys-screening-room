@@ -5,6 +5,7 @@
 !telemetry.py
 !engine.py
 !screening.py
+!private_screenings.py
 !watch.html
 !party.html
 !booth.py
@@ -24,3 +25,5 @@
 !app-512.png
 
 !clean_titles.py
+
+!gpu_monitor.py

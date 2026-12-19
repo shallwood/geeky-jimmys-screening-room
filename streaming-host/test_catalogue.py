@@ -267,3 +267,69 @@ os._exit(17)
             start(s,show[:2])
             self.assertEqual(s.title,'Pilot')
             stop(s)
+
+class LibraryLocations(unittest.TestCase):
+    def test_import_edit_restore(self):
+        import os
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,BOOTH_CACHE=tmp):
+            root=Path(tmp).resolve()
+            mounts=[root/n for n in ('movies','tv','smb','smbtv','extra')]
+            for d in mounts:d.mkdir()
+            seed=mounts[0]/'Film.mp4'
+            seed.write_bytes(b'example')
+            show=mounts[0]/'Series'/'Example'/'Season 1'/'S01E02.mp4'
+            show.parent.mkdir(parents=True)
+            show.write_bytes(b'episode')
+            film=mounts[4]/'Kids'/'Movie.mkv'
+            film.parent.mkdir()
+            film.write_bytes(b'film')
+            def start():
+                s=Session('Film',seed,'https://example.invalid')
+                self.addCleanup(s.history.db.close)
+                lib=s.library
+                lib.root,lib.tv,lib.smb,lib.smb_tv,lib.extra=mounts
+                lib.scan(s)
+                return s
+            s=start()
+            lib=s.library
+            settings=lib.settings()
+            self.assertEqual([x['mount'] for x in settings['locations']],['movies','tv','smb','smb-tv'])
+            self.assertEqual(booth.dispatch(s,dict(action='library-folders',mount='movies',folder=''))[1]['folders'],['Series'])
+            rows=settings['locations']+[dict(name='Series',folder='Series',type='tv',mount='movies'),
+                                        dict(name='Kids',folder='Kids',type='movies',mount='extra')]
+            def save(items):
+                with s.lock:
+                    code=booth.dispatch(s,dict(action='library-save',revision=lib.location_revision,locations=items))[0]
+                wait(lambda:lib.info['running'])
+                return code
+            self.assertEqual(save(rows),200)
+            self.assertIsNone(lib.info['error'])
+            self.assertEqual(len(s.catalog),3)
+            self.assertEqual(next(x['group'] for x in lib.records if x['source']=='Series'),'Example')
+            self.assertEqual(start().library.settings()['locations'],rows)
+            self.assertEqual(save(rows+[dict(rows[0],name='Duplicate')]),400)
+            self.assertEqual(save([dict(rows[0],folder='missing')]),200)
+            self.assertTrue(lib.info['error'])
+            self.assertEqual(lib.settings()['locations'],rows)
+            self.assertEqual(len(s.catalog),3)
+            s.token='active'
+            self.assertEqual(save([rows[-1]]),200)
+            self.assertEqual(lib.settings()['locations'],rows)
+            self.assertEqual(s.catalog['Film'],seed)
+            s.token=''
+            self.assertEqual(save(rows[:4]),200)
+            self.assertNotIn(film,s.catalog.values())
+            self.assertTrue(film.is_file())
+
+    def test_folder_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            src=root/'media'
+            src.mkdir()
+            (src/'link').symlink_to(root,target_is_directory=True)
+            lib=catalogue.Catalogue({})
+            lib.root=src
+            for path in ('..','/','../media','link','.hidden','sub/../media'):
+                with self.assertRaises(ValueError):lib.directory('movies',path)
+            with self.assertRaises(ValueError):lib.directory('unknown','')

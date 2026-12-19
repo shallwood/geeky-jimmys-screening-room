@@ -1,6 +1,7 @@
 services:
   screening-stream:
     environment:
+      LIBRARY_PATH_TV: ${TV_DIR}
       TV_ROOT: /tv
     volumes:
       - type: bind

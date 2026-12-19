@@ -21,7 +21,21 @@
 <form id="login" hidden><h2>Host sign-in</h2><p>Enter the private key from the console container.</p><input type="password" id="secret" autocomplete="current-password" required placeholder="Console login key" aria-label="Console login key"><button>Connect to booth</button><p id="fail" role="alert"></p></form>
 <a id="diskAlert" href="#storage" hidden></a>
 <div id="app" hidden>
-<nav><a href="#overview">⌂　Overview</a><a href="#library">▦　Catalogue</a><a href="#history">◷　Play history</a><a href="#player">▷　Playback</a><a href="#queue">☷　Queue</a><a href="#guests">♧　Guests</a><a href="#diagnostics">▥　Diagnostics</a><a href="#storage">◫　Storage</a><a href="#report">▤　Session report</a><a href="#settings">⚙　Settings</a><button id="logout">Sign out</button></nav>
+<nav><a href="#overview">⌂　Overview</a><a href="#library">▦　Catalogue</a><a href="#private">◉　Private</a><a href="#history">◷　Play history</a><a href="#player">▷　Playback</a><a href="#queue">☷　Queue</a><a href="#guests">♧　Guests</a><a href="#diagnostics">▥　Diagnostics</a><a href="#storage">◫　Storage</a><a href="#report">▤　Session report</a><a href="#settings">⚙　Settings</a><button id="logout">Sign out</button></nav>
+<section id="private" hidden>
+<h2>Private screenings</h2>
+<div class="pad">
+<div id="privateTabs"><button id="newPrivate" title="New private screening">＋ New screening</button></div>
+<form id="privateForm" hidden>
+<label>Find a movie or episode<input type="search" id="privateSearch" placeholder="Title or episode number"></label>
+<select id="privateTitle" required aria-label="Choose a title" size="6"></select>
+<label><input id="privateQuiet" type="checkbox"> Quiet Light · start dimmed</label>
+<label>Send an invitation when ready (optional)<input type="email" maxlength="254" id="privateEmail" placeholder="Email address"></label>
+<small id="privateMail"></small>
+<div><button type="submit">▷ Prepare &amp; Play</button> <button type="button" id="privateCancel">Cancel</button></div>
+</form>
+<div id="privateDetail" hidden></div>
+</div></section>
 <section id="library" hidden>
 <div class="libraryHead"><div><h2>Catalogue</h2><small id="libCount"></small></div>
 <button id="scan">↻ Scan for new content</button></div>
@@ -35,16 +49,45 @@
 <div id="batch"></div>
 <div id="results"></div><div id="pages"></div>
 </section>
+<div id="storage" hidden>
+<section id="cachePanel">
+<h2>Cached media <small id="cacheCount"></small></h2>
+<div class="cacheTools"><input type="search" id="cacheSearch" aria-label="Search cached media" placeholder="Search titles, collections or seasons"><button id="cacheRefresh">Refresh</button></div>
+<small class="cacheHint">Lock a copy to keep it until you unlock it. Unlocking restores its original cleanup schedule.</small>
+<div id="cacheError" role="status"></div>
+<div id="cacheList" tabindex="0" role="region" aria-label="Cached files by collection and season">Loading cached files…</div>
+</section></div>
+<section id="settings" hidden><h2>Settings</h2>
+<div class="pad" id="locationSettings">
+<div class="locationActions"><h3>Library locations</h3><button id="locationAdd" disabled>＋ Add location</button></div>
+<small>Choose a mounted folder for each library. Removing a location only changes the catalogue.</small>
+<div id="locationRows"></div>
+<div class="locationActions"><button id="locationSave" disabled>Save and scan</button><button id="locationUndo" disabled>Discard edits</button><button id="locationDefaults" disabled>Use default mounts</button></div>
+<small role="status" id="locationNote"></small>
+</div>
+<dialog id="locationDialog" aria-labelledby="locationHeading"><div class="pad">
+<h3 id="locationHeading">Library location</h3>
+<label>Display name<input id="locationName" placeholder="Use folder name" maxlength="80"></label>
+<label>Content<select id="locationType"><option value="movies">Movies</option><option value="tv">TV shows</option></select></label>
+<label>Mounted location<select id="locationMount"></select></label>
+<div class="locationActions"><button id="locationUp">↑ Up</button><strong id="locationPath"></strong></div>
+<div id="locationFolders"></div><small id="locationError" role="alert"></small>
+<div class="locationActions"><button id="locationUse">Use this folder</button><button id="locationCancel">Cancel</button></div>
+</div></dialog><button id="installApp" type="button" hidden>Install Booth Console</button>
+<div class="pad"><strong>Subtitle preparation</strong>
+<small>Prepare the default language and up to three others. Guests start with subtitles off.</small>
+<div id="subtitleLanguages"></div><button id="saveSubtitles">Save languages</button>
+<small id="subtitleProvider"></small></div><div class="pad"><label>Refresh dashboard <select id="rate"><option value="2000">2 seconds</option><option value="5000">5 seconds</option><option value="10000">10 seconds</option></select></label><small>Host samples every 5 seconds. Figures cover the streaming container only.</small></div></section>
 <main id="overview">
 <div class="col">
 <div id="cards"></div>
-<section id="storage"><h2>Storage <small id="diskStamp"></small></h2><div id="diskBody" class="pad">Waiting for booth disk readings…</div></section>
-<section id="diagnostics"><h2>Live resource usage <small>Last 5 minutes</small></h2><canvas width="1100" height="350" aria-label="Container CPU and outbound traffic over five minutes"></canvas>
-<div class="legend"><span>● CPU · % of one core</span><span>● Outbound · Mbps</span></div></section>
 <section id="player"><div class="art"><img id="poster" alt="" src="/app-180.png"></div><div class="details"><small id="caption">Now playing</small><h3 id="title">No active party</h3>
 <progress id="progress" max="1" value="0"></progress><div id="times"></div>
-<div class="controls"><button data-act="restart" title="Restart title" aria-label="Restart title">⏮</button><button id="toggle">▶</button><button data-act="stop" title="Stop playback" aria-label="Stop playback">■</button><button data-act="queue-next" title="Skip to next" aria-label="Skip to next">⏭</button></div></div></section>
-<div class="pad" id="roomControls" hidden><strong id="joinCode" hidden></strong><button id="watchHost" disabled>Watch as host</button><button id="copyHost" title="Private link gives full playback control" disabled>Copy host link</button><button id="endSession" hidden>End Session</button></div>
+<div class="controls"><button data-act="restart" title="Restart title" aria-label="Restart title">⏮</button><button id="toggle">▶</button><button data-act="stop" title="Stop playback" aria-label="Stop playback">■</button><button data-act="queue-next" title="Skip to next" aria-label="Skip to next">⏭</button></div></div>
+<div class="pad" id="roomControls" hidden><strong id="joinCode" hidden></strong><button id="watchHost" disabled>Watch as host</button><button id="copyHost" title="Private link gives full playback control" disabled>Copy host link</button><button id="watchNow">Watch as guest</button><button id="invite">Copy guest link</button><input id="link" readonly hidden aria-label="Guest link"><button id="endSession" hidden>End Session</button></div></section>
+<div id="diskHome"><section id="diskCard"><h2>Storage <small id="diskStamp"></small></h2><div id="diskBody" class="pad">Waiting for booth disk readings…</div></section></div>
+<section id="diagnostics"><h2>Live resource usage <small>Last 5 minutes</small></h2><canvas width="1100" height="350" aria-label="Container CPU and outbound traffic over five minutes"></canvas>
+<div class="legend"><span>● CPU · % of one core</span><span>● Outbound · Mbps</span></div></section>
 <section id="history"><h2>Play history <small>Last 100 plays</small></h2><div id="plays"></div></section>
 <section id="report"><h2>Session statistics</h2><div id="stats"></div></section>
 </div>
@@ -52,15 +95,11 @@
 <section id="queue"><h2>Playback queue <small id="count"></small></h2><div class="activity" id="queueWorkers"></div><div id="items"></div><div id="pending"></div>
 <div class="pad"><input type="search" id="quick" placeholder="Quick select a title…" aria-label="Quick select"><select id="catalog" aria-label="Movie title"></select><button id="add">＋ Add content to queue</button>
 <label>Automatic playback <input type="checkbox" role="switch" id="auto"></label>
-<button id="watchNow">Watch as guest</button><button id="invite">Copy guest link</button><input id="link" readonly hidden aria-label="Guest link"></div></section>
+</div></section>
 <section id="guests"><h2>Guest activity <small id="connected"></small></h2><div id="people"></div></section>
 <section><h2>Live activity log</h2><div id="events"></div></section>
 <button id="export">⇩　Export session report (CSV)</button>
-<section id="settings"><h2>Settings</h2><button id="installApp" type="button" hidden>Install Booth Console</button>
-<div class="pad"><strong>Subtitle preparation</strong>
-<small>Prepare the default language and up to three others. Guests start with subtitles off.</small>
-<div id="subtitleLanguages"></div><button id="saveSubtitles">Save languages</button>
-<small id="subtitleProvider"></small></div><div class="pad"><label>Refresh dashboard <select id="rate"><option value="2000">2 seconds</option><option value="5000">5 seconds</option><option value="10000">10 seconds</option></select></label><small>Host samples every 5 seconds. Figures cover the streaming container only.</small></div></section>
+
 </div></main></div>
 <div id="notice" role="status" hidden></div>
 <script src="/dashboard.js"></script></html>

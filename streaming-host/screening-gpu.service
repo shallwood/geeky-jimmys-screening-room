@@ -1,0 +1,17 @@
+[Unit]
+Description=Screening Room Intel GPU readings
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/screening-room/gpu_monitor.py
+StateDirectory=screening-gpu
+Restart=always
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

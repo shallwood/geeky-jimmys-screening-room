@@ -1,6 +1,7 @@
 services:
   screening-stream:
     environment:
+      LIBRARY_PATH_SMB: ${SMB_MOVIES_DIR}
       SMB_MOVIES_ROOT: /smb-movies
     volumes:
       - type: bind

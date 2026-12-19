@@ -70,9 +70,9 @@ class Host(unittest.TestCase):
                     watch = urlsplit(links["browser"]).path
                     self.assertIn(b"movie.mp4", request(s, watch)[1])
                     page = request(s, watch)[1]
-                    self.assertIn(b"Play in VLC", page)
-                    self.assertIn(b"vlc-x-callback", page)
-                    playlist = request(s, watch.replace("watch", "play.m3u"))[1]
+                    for marker in (b"vlc", b"movie.ts", b"play.m3u"):
+                        self.assertNotIn(marker, page.lower())
+                    playlist = request(s, urlsplit(links["playlist"]).path)[1]
                     self.assertEqual(playlist.decode().splitlines()[1], links["vlc"])
                     status_path = watch.replace("watch", "status")
                     self.assertEqual(json.loads(request(s, status_path)[1])["active_requests"], 0)
@@ -122,6 +122,29 @@ class Host(unittest.TestCase):
                 self.assertEqual(request(s, link)[0], 404)
                 self.assertEqual(request(s, urlsplit(new["vlc"]).path, "HEAD")[0], 200)
                 s.command("stop")
+
+    def test_current_vlc(self):
+        from unittest.mock import patch
+        s = Session("Clip", Path("test-media/sample.mp4"), "https://example.invalid")
+        self.assertEqual(s.command("vlc")[0], 409)
+        s.command("stream", "Clip", party=True)
+        s.offset = 15
+        s.command("resume")
+        before = (s.token, s.host_key, s.anchor, s.offset, list(s.queue))
+        links = s.command("vlc")[1]
+        self.assertEqual(s.command("vlc")[1], links)
+        url = urlsplit(links["vlc"]).path
+        self.assertNotIn(s.token, url)
+        self.assertNotIn(s.host_key, url)
+        self.assertEqual(request(s, url.replace("movie.ts","watch"))[0], 404)
+        playlist = request(s, urlsplit(links["playlist"]).path)[1]
+        self.assertEqual(playlist.decode().splitlines()[1], links["vlc"])
+        with patch("engine.remux", side_effect=OSError) as remux:
+            self.assertEqual(request(s, url)[0], 503)
+            self.assertGreaterEqual(remux.call_args.args[2], 15)
+        self.assertEqual(before, (s.token, s.host_key, s.anchor, s.offset, s.queue))
+        s.command("stop")
+        self.assertEqual(request(s, url, "HEAD")[0], 404)
 
     def test_party(self):
         from unittest.mock import patch

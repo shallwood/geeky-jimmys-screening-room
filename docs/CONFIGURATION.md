@@ -40,3 +40,15 @@ Keep provider credentials outside Git in `/etc/screening-room/secrets.env`. Limi
 - The wrapper enables the captions profile by default. Export BOOTH_WRITE_NFO=0 and leave provider settings unset to omit the writer on a fresh deployment. A configured provider can also enable the profile. Check running services after changing profiles.
 
 The writer needs permission to create files in media directories. For strict read-only operation enforce read-only access on the underlying library. Browser playback does not require provider credentials.
+
+## Additional media locations
+
+The console imports the configured movie and TV mounts and stores changes in the booth history database. Mounts stay under the server operator’s control. Settings can select directories inside those mounts, without granting the console access to Docker or arbitrary host paths.
+
+For another set of folders, mount the media on Linux under a dedicated directory such as `/mnt/media/libraries`. The booth wrapper detects that directory or accepts an absolute `LIBRARY_DIR` in the host .env file. Use separate, non-overlapping mounts. Only include media that the booth is allowed to serve. The booth mounts the directory at `/libraries` read-only. When enabled, the caption writer also mounts it for sidecar creation. Recreate services after adding or changing a host mount, then select the desired subfolders in Settings. The additional mount is available for selection but is not scanned by default. HTTPS workers receive files from the booth. Legacy shared-folder workers need their own path mapping or the booth will process the new source locally.
+
+## Optional Mailjet invitations
+
+Set MAILJET_API_KEY, MAILJET_SECRET_KEY and MAILJET_FROM_EMAIL in the operator secrets file at /etc/screening-room/secrets.env. Use a verified sender address. The Compose overlay also accepts MJ_APIKEY_PUBLIC, MJ_APIKEY_PRIVATE and MAILJET_FROM respectively, plus MAILJET_API_SECRET as a secret alias. Recreate the booth after changes. The console checks whether values are present. Check delivery with a test recipient.
+
+An invitation sends a private bearer URL to Mailjet after preparation succeeds. Anyone holding it can play that title. The booth stores the address and link in its private database until session deletion. A failed or uncertain delivery is not automatically retried. Copy the link from the console instead.

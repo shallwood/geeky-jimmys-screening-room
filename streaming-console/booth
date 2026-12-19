@@ -7,6 +7,24 @@ if [ -t 1 ] && [ "${1:-}" = up ]; then
   esac
 fi
 cd "$(dirname "$0")/../streaming-host"
+if [ "${1:-}" = gpu-monitor ]; then
+  [ -x /usr/bin/intel_gpu_top ] && [ -x /usr/bin/python3 ] || { echo "Install intel-gpu-tools and python3 first." >&2; exit 1; }
+  install -Dm644 gpu_monitor.py /usr/local/lib/screening-room/gpu_monitor.py
+  install -m644 screening-gpu.service /etc/systemd/system/screening-gpu.service
+  systemctl daemon-reload
+  systemctl enable screening-gpu.service
+  systemctl restart screening-gpu.service
+  for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    if python3 -B -c 'import gpu_monitor; data=gpu_monitor.latest(); print(data) if data else exit(1)' ; then exit 0; fi
+    sleep 1
+  done
+  echo "No fresh reading. Check journalctl -u screening-gpu -n 20" >&2
+  exit 1
+fi
+if [ "${1:-}" = --vlc ]; then
+  [ "$#" -eq 1 ] || { echo 'Usage: sh booth --vlc' >&2; exit 2; }
+  set -- exec -T screening-stream screening vlc
+fi
 if [ "${1:-}" = clean-titles ]; then
   shift
   sh ../streaming-console/booth exec -T screening-stream python -B clean_titles.py history "$@"
@@ -51,6 +69,12 @@ fi
 if [ -n "${WORKER_IP:-}" ] || grep -q '^WORKER_IP=.' .env; then
   set -- -f worker-https.yaml "$@"
 fi
+if [ -n "${LIBRARY_DIR:-}" ] || grep -q '^LIBRARY_DIR=.' .env; then
+  set -- -f libraries.yaml "$@"
+elif [ -d /mnt/media/libraries ]; then
+  export LIBRARY_DIR=/mnt/media/libraries
+  set -- -f libraries.yaml "$@"
+fi
 if [ -z "${SMB_MOVIES_DIR:-}" ]; then
   for candidate in /mnt/media/smb/movies /mnt/media/smb/Movies; do
     if [ -d "$candidate" ] && [ ! "$candidate" -ef /mnt/media/wd/movies ]; then
@@ -88,6 +112,9 @@ if [ "${BOOTH_GPU:-auto}" != off ] && [ -c /dev/dri/renderD128 ]; then
   BOOTH_RENDER_GID=$(stat -c %g /dev/dri/renderD128)
   export BOOTH_RENDER_GID
   set -- -f intel.yaml "$@"
+fi
+if [ -d /var/lib/screening-gpu ]; then
+  set -- -f gpu-monitor.yaml "$@"
 fi
 secrets=/etc/screening-room/secrets.env
 if [ -f "$secrets" ]; then

@@ -9,7 +9,7 @@ import sys
 from workers import FORMATS
 from subtitles import CODES, LIMIT, validate
 
-ROOTS = ('/media','/tv','/smb-movies','/smb-tv')
+ROOTS = ('/media','/tv','/smb-movies','/smb-tv','/libraries')
 SOCKET = '/caption-ipc/write.sock'
 
 

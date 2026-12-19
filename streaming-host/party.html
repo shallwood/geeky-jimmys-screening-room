@@ -106,6 +106,17 @@ td button{height:32px;width:32px;padding:0;border:none;color:#ff737e;background:
 #captionBox.fallback{display:block;position:fixed;top:12%;z-index:20}
 #quality{pointer-events:auto;font-size:13px;padding:7px;max-width:32vw}
 .cinema.quiet #quality{pointer-events:none}
+/* Reserve the iPadOS fullscreen close control, including desktop-mode Safari. */
+main.ipad.cinema:not(.windowed) header{padding-left:calc(88px + env(safe-area-inset-left))}
+#pip.on{color:#86c5ff;border-color:currentColor}
+#pipError{position:absolute;bottom:34%;left:50%;transform:translateX(-50%);background:#101e33;color:white;border-radius:10px;padding:10px;z-index:4;width:max-content;max-width:85%}
+@media(max-width:390px){nav{gap:3px}nav button{width:32px;height:36px}nav .spacer{min-width:0}}
+
+#light{max-width:100px;pointer-events:auto;font-size:12px;color:#c8e1ff}
+#light input{display:block;width:100%;padding:0;accent-color:#54acff}
+.cinema.quiet #light{pointer-events:none}
+.private #role:before{content:'PRIVATE SCREENING'}
+@media(max-width:600px){.private header{flex-wrap:wrap}.private #role{min-width:55%}}
 </style>
 <dialog id="privacy" hidden aria-labelledby="privacyTitle" aria-describedby="privacyText">
 <h1 id="privacyTitle">Your name stays private</h1>
@@ -113,7 +124,7 @@ td button{height:32px;width:32px;padding:0;border:none;color:#ff737e;background:
 <button id="enterRoom" autofocus>Continue</button>
 </dialog>
 <main>
-<header><img id="brand" alt="" hidden><span id="role">Screening Room</span><select id="quality" aria-label="Playback quality">
+<header><img id="brand" alt="" hidden><span id="role">Screening Room</span><label hidden id="light">Quiet Light<input type="range" id="brightness" min="20" max="100" value="100"></label><select id="quality" aria-label="Playback quality">
 <option value="auto">Auto</option><option value="high">High</option>
 <option value="720">720p</option><option value="480">480p</option>
 <option value="audio">Audio only</option></select><button id="theater" hidden title="Fill the page with room controls">Theater</button></header>
@@ -126,8 +137,10 @@ td button{height:32px;width:32px;padding:0;border:none;color:#ff737e;background:
 <button id="volumeToggle" aria-expanded="false" aria-controls="volumeBox"></button>
 <div id="volumeBox" hidden><label>Volume<input type="range" id="volume" min="0" max="1" step=".01" value="1"></label></div>
 <button id="captions" disabled>Subtitles</button>
+<button id="pip" hidden>Picture in Picture</button>
 <button id="full">Full screen</button>
 </nav>
+<div id="pipError" role="status" hidden></div>
 <div id="trackbar" hidden>
 <span id="elapsed" aria-label="Elapsed"></span>
 <progress id="timeline" aria-label="Room playback progress"></progress>
@@ -160,7 +173,9 @@ td button{height:32px;width:32px;padding:0;border:none;color:#ff737e;background:
 <script>
 const byId = id => document.getElementById(id);
 const v = document.querySelector('video');
-const hostKey = new URLSearchParams(location.hash.slice(1)).get('host');
+const solo=location.pathname.startsWith('/private/');
+let resumeAt=null, initialized=false;
+const hostKey = solo ? null : new URLSearchParams(location.hash.slice(1)).get('host');
 if(!hostKey){
   document.body.classList.add('guest');
   byId('brand').src='/app-180.png';
@@ -186,8 +201,18 @@ let generation = 0, busy = false, pending = false, closed = false;
 let seekWarning="", warningUntil=0;
 let waitingForMedia=false, duration=0, seekRevision=null, dragging=null;
 const slider=byId('seek'), progress=byId('timeline');
-slider.hidden=!hostKey;
-progress.hidden=!!hostKey;
+slider.hidden=!hostKey&&!solo;
+if(solo){
+  slider.title='Seek';
+  slider.setAttribute('aria-label','Seek');
+  document.body.classList.add('private');
+  byId('light').hidden=false;
+  byId('brightness').oninput=()=>{
+    const level=Number(byId('brightness').value)/100;
+    v.style.filter='brightness('+level+') contrast('+(0.8+0.2*level)+')';
+  };
+}
+progress.hidden=!!hostKey||solo;
 const clock=seconds=>new Date(Math.max(0,seconds)*1000).toISOString().slice(11,19);
 function drawTime(){
   const bar=byId('trackbar');
@@ -215,6 +240,7 @@ slider.onchange=()=>{
   const rev=dragging, seconds=Number(slider.value);
   dragging=null;
   revealControls();
+  if(solo&&v.readyState){v.currentTime=seconds;drawTime();return;}
   if(hostKey&&rev!==null&&rev===revision&&!busy)sync('seek',{position:seconds,revision:rev});
   else drawTime();
 };
@@ -318,9 +344,19 @@ async function queue(action='queue', payload={}) {
 byId('queueAdd').onclick = ()=>queue('queue-add',{title:select.value,prepare:true});
 byId('queueNext').onclick = ()=>queue('queue-next',{revision:queueRevision});
 function target() {
+  if(solo)return resumeAt??v.currentTime;
   return position + (state === 'playing' ? (performance.now()-stamp)/1000 : 0);
 }
 function render() {
+  if(solo){
+    personal.disabled=closed||!initialized;
+    icon(personal,v.paused?'play':'pause',v.ended?'Replay':v.paused?'Play':'Pause');
+    message.textContent=closed?'Private screening ended.':v.error?'Playback failed. Try another quality.':
+      !initialized?'Connecting…':v.ended?'Finished · Play again to restart':v.paused?'Tap play to continue':
+      v.readyState<3?'Buffering…':'Private screening';
+    drawTime();
+    return;
+  }
   const running = state === 'playing';
   globalButton.disabled = busy || closed || !['paused','playing'].includes(state);
   icon(globalButton,running?'pause':'play',running?'Pause everyone':'Play for everyone');
@@ -390,6 +426,7 @@ function chooseFeed(data,switched){
     if(o.textContent!==text)o.textContent=text;
   }
   if(!switched && next===feed)return;
+  if(solo&&feed&&v.readyState)resumeAt=v.currentTime;
   feed=next; lastSwitch=now; stalls=0;
   removeTrack();capKey=requestKey='';
   if(next)v.src='movie.mp4?v='+revision+(next==='high'?'':'&q='+next)+(hostKey?'&h=':'&g=')+guestId;
@@ -397,6 +434,14 @@ function chooseFeed(data,switched){
   v.load();
 }
 function align(force=false) {
+  if(solo){
+    if(!closed&&v.readyState&&resumeAt!==null){
+      v.currentTime=resumeAt;
+      resumeAt=null;
+      if(!held)v.play().catch(render);
+    }
+    return;
+  }
   if(!feed)return;
   if (closed || held || state === 'lobby' || state === 'waiting') return;
   const now = target();
@@ -417,6 +462,7 @@ function align(force=false) {
 }
 // Native fullscreen and lock-screen controls bypass our personal button.
 v.addEventListener('pause',()=>{
+  if(solo){if(resumeAt===null&&v.readyState&&v.paused)held=true;render();return;}
   if (closed || held || state !== 'playing' || waitingForMedia ||
       !v.paused || v.ended || v.error || !v.readyState) return;
   held = true;
@@ -424,6 +470,7 @@ v.addEventListener('pause',()=>{
   render();
 });
 v.addEventListener('play',()=>{
+  if(solo){held=false;blocked=false;render();return;}
   if (closed || v.paused) return;
   // The host primes playback during a user gesture before Resume returns.
   if (hostKey && busy && state === 'paused') return;
@@ -437,6 +484,14 @@ v.addEventListener('play',()=>{
   }
 });
 personal.onclick = () => {
+  if(solo){
+    if(v.ended){
+      resumeAt=0;held=false;
+      chooseFeed({...lastData,qualities:{audio:'ready'}},true);
+    }else if(v.paused)v.play().catch(render);
+    else v.pause();
+    return;
+  }
   if (held || blocked) {
     held = blocked = false;
     align(true);
@@ -452,6 +507,7 @@ const icons={
  sound:'<path d="M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8M19 5q6 7 0 14"/>',
  muted:'<path d="M3 9h4l5-5v16l-5-5H3z"/><path stroke="#ff5867" stroke-width="3" d="M16 9l6 6m0-6-6 6"/>',
  cc:'<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9H6v6h4m8-6h-4v6h4"/>',
+ pip:'<rect x="2" y="4" width="20" height="16" rx="2"/><rect x="11" y="11" width="8" height="6" rx="1" fill="currentColor"/>',
  expand:'<path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/>',
  shrink:'<path d="M9 3v6H3m18 0h-6V3m0 18v-6h6M3 15h6v6"/>',
  share:'<path d="M12 15V2m-5 5 5-5 5 5M5 10H3v11h18V10h-2"/>',
@@ -485,6 +541,8 @@ document.addEventListener('pointerdown',e=>{if(!e.target.closest('#volumeBox,#vo
 v.addEventListener('volumechange',audioIcon);
 audioIcon();
 const screenBox=document.querySelector('main'), fullButton=byId('full');
+screenBox.classList.toggle('ipad',/iPad/i.test(navigator.userAgent) ||
+  (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1));
 let hideControls;
 function revealControls(){
 
@@ -510,6 +568,53 @@ for(const event of ['mousemove','click','keydown','focusin'])
   screenBox.addEventListener(event,revealControls,{passive:true});
 for(const event of ['playing','pause','error','ended'])
   v.addEventListener(event,revealControls);
+const pipButton=byId('pip'),pipError=byId('pipError');
+let pipTimeout;
+function inPip(){
+  return document.pictureInPictureElement===v || v.webkitPresentationMode==='picture-in-picture';
+}
+function standardPip(){
+  return document.pictureInPictureEnabled && typeof v.requestPictureInPicture==='function';
+}
+function applePip(){
+  try{return typeof v.webkitSetPresentationMode==='function' &&
+    v.webkitSupportsPresentationMode('picture-in-picture');}catch{return false;}
+}
+function updatePip(){
+  const active=inPip();
+  pipButton.hidden=!active && !(v.videoWidth && (standardPip() || applePip()));
+  pipButton.classList.toggle('on',active);
+  pipButton.setAttribute('aria-pressed',String(active));
+  icon(pipButton,'pip',active?'Return to player':'Picture in Picture');
+  if(active && screenBox.classList.contains('windowed')){
+    screenBox.classList.remove('windowed');fullscreenChanged();
+  }
+}
+for(const event of ['loadedmetadata','loadeddata','resize','playing','emptied','enterpictureinpicture','leavepictureinpicture','webkitpresentationmodechanged'])
+  v.addEventListener(event,updatePip);
+pipButton.onclick=async()=>{
+  pipError.hidden=true;
+  clearTimeout(pipTimeout);
+  try{
+    if(document.pictureInPictureElement===v)await document.exitPictureInPicture();
+    else if(inPip())v.webkitSetPresentationMode('inline');
+    else{
+      // Keep the PiP request in the same tap, even when leaving element fullscreen.
+      if((document.fullscreenElement||document.webkitFullscreenElement)===screenBox){
+        const exit=document.exitFullscreen||document.webkitExitFullscreen;
+        if(exit)Promise.resolve(exit.call(document)).catch(()=>{});
+      }
+      if(applePip())v.webkitSetPresentationMode('picture-in-picture');
+      else await v.requestPictureInPicture();
+    }
+  }catch{
+    pipError.textContent='Picture in Picture unavailable. Try again outside fullscreen.';
+    pipError.hidden=false;
+    pipTimeout=setTimeout(()=>{pipError.hidden=true;},4500);
+  }
+  updatePip();
+};
+updatePip();
 const phone=/iPhone|iPod/i.test(navigator.userAgent);
 function theater(){
   screenBox.classList.add('windowed');
@@ -704,7 +809,17 @@ async function sync(action='status',payload=null) {
     const changed = state !== data.state || switched || seekRevision!==data.seek_revision;
     seekRevision=data.seek_revision;
     if(switched){dragging=null;warningUntil=0;}
+    if(solo&&!initialized){
+      resumeAt=data.position;
+      byId('brightness').value=data.quiet?55:100;
+      byId('brightness').oninput();
+      initialized=true;
+    }
     revision = data.media_revision;
+    if(solo&&v.ended){
+      render();
+      return;
+    }
     chooseFeed(data,switched);
     const title=data.display_title||data.title;
     byId('role').textContent = hostKey ? 'Host · '+title : title;
@@ -725,6 +840,7 @@ async function sync(action='status',payload=null) {
     align(changed);
   } catch {
     if (seq === generation) {
+      if(solo)return;
       revision=null; state = 'waiting';
       v.pause();
       byId('clock').textContent = 'Reconnecting…';
@@ -753,7 +869,19 @@ async function poll() {
   if (hostKey && !closed && state!=='lobby') void queue();
   if (!closed) setTimeout(poll,1000);
 }
-if (hostKey) {
+if(solo){
+  function checkpoint(leaving=false){
+    if(closed||!initialized||resumeAt!==null||!v.readyState||v.seeking)return;
+    const headers={...heartbeat(),'X-Screening':'1','X-Position':String(v.currentTime)};
+    if(leaving&&!v.ended)headers['X-Playback']='Paused';
+    fetch('progress',{method:'POST',headers,keepalive:leaving}).catch(()=>{});
+  }
+  for(const event of ['pause','seeked','ended','playing'])v.addEventListener(event,()=>checkpoint());
+  window.addEventListener('pagehide',()=>checkpoint(true));
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)checkpoint(true);});
+  setInterval(()=>checkpoint(),2000);
+}
+if (hostKey||solo) {
   startPlayer();
 } else {
   const notice=byId('privacy'), enter=byId('enterRoom');
