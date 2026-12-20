@@ -110,6 +110,7 @@ class Screenings:
             self.rows[key] = row
             self.live[key] = {}
             self.protect()
+            self.prepare(row,self.live[key],src)
         elif action == 'private-end':
             row = self.rows.get(str(obj.get('id')))
             if not row:
@@ -172,12 +173,7 @@ class Screenings:
         if 'job' not in live and src in p.ready and not p.ready[src].is_file():
             p.ready.pop(src)
         if 'job' not in live:
-            if p.job.get('busy') or p.pending:
-                return
-            # Use the manual preparation lane. Never enqueue private media in the room.
-            p.job = live['job'] = dict(private=True, busy=True, manual=True, percent=0, mode='Checking files')
-            threading.Thread(target=p.work,args=(self.s,'prepare-selection',[(row['title'],src)],None),
-                             daemon=True).start()
+            live['job']=p.start_private(self.s,row['title'],src)
             return
         job = live['job']
         if job['busy']:

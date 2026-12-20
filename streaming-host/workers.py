@@ -118,6 +118,43 @@ _reservations=set()
 _reservation_lock=threading.Lock()
 
 
+# Registered before probing so standard jobs cannot claim the next free slot
+# while a private request is starting. Running jobs keep their reservations.
+_private_waiters={}
+
+
+def prioritize(job):
+    with _reservation_lock:
+        _private_waiters[id(job)]=job
+
+
+def release_priority(job):
+    with _reservation_lock:
+        _private_waiters.pop(id(job),None)
+
+
+def private_first(source,job,mac=None):
+    # Called under _reservation_lock. A standard conversion of the same
+    # source is also serving the private viewer.
+    if job.get('private') or any(j['source']==source for j in _private_waiters.values()):
+        return False
+    if job.get('defer') and job['defer']():
+        return True
+    for other in _private_waiters.values():
+        if mac is None or any(kind in mac['roots'] and other['source'].is_relative_to(root)
+                              for kind,root in MEDIA_ROOTS.items()):
+            return True
+    return False
+
+
+def claim_local(source,job,lock):
+    with _reservation_lock:
+        if private_first(source,job) or not lock.acquire(blocking=False):
+            return False
+        _private_waiters.pop(id(job),None)
+        return True
+
+
 def request(source, dest, job, movies=Path("/media"),mode="Converting video"):
     kind,base='movies',movies
     for name,root in MEDIA_ROOTS.items():
@@ -131,7 +168,7 @@ def request(source, dest, job, movies=Path("/media"),mode="Converting video"):
         return (free_bytes(item[1].get('temp_free')) is None, 'videotoolbox' not in name, 'macbook' not in name, name)
     seconds=None
     job['space_skips']=[]
-    attempted=set()
+    attempted=job.get('_attempted_workers',set())
 
     def reserve(replacement=False):
         nonlocal seconds
@@ -150,7 +187,7 @@ def request(source, dest, job, movies=Path("/media"),mode="Converting video"):
                 if free is not None and free<need:
                     continue
             with _reservation_lock:
-                if key in _reservations or mac.get('busy'):
+                if key in _reservations or mac.get('busy') or private_first(source,job,mac):
                     waiting=True
                     continue
                 _reservations.add(key)
@@ -198,6 +235,7 @@ def request(source, dest, job, movies=Path("/media"),mode="Converting video"):
             (folder/"lease").touch()
             publish(folder/'request.json', dict(worker=key,kind=kind,quality=job.get("quality"),size=stat.st_size,required=required,
                     file=str(source.relative_to(base))))
+            release_priority(job)
             job.update(performance={},assigned=mac['name'],mode='Contacting worker',percent=0)
             if job.get('on_assignment'):
                 job['on_assignment']()
@@ -272,6 +310,8 @@ def request(source, dest, job, movies=Path("/media"),mode="Converting video"):
         except (OSError,ValueError,TypeError,subprocess.SubprocessError,StopIteration) as exc:
             job['retry_reason']='Worker handoff error · '+type(exc).__name__
         finally:
+            if job.get('private') and job.get('retry_reason') and not job.get('cancelled'):
+                prioritize(job)
             shutil.rmtree(folder,ignore_errors=True)
             with _reservation_lock:
                 _reservations.discard(key)

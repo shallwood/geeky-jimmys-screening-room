@@ -1,10 +1,44 @@
 # Run a screening
 
+## Background preparation
+
+Choose **Prepare** beside a movie or episode, or **Prepare season** on a season page. You can add more titles while watching. The console shows how many remain and the progress of up to two background jobs. Repeated selections skip copies already prepared or in the background queue.
+
+Private screenings get first choice of workers. The standard queue gets the next available workers for its two upcoming titles. Background conversions can start when those slots are filled, assigned or unneeded. Running conversions finish normally. Background preparation never starts playback or adds titles to the watch party. Stopping playback leaves background preparation running. Restarting the service clears unfinished requests.
+
+## Catalogue labels and exclusions
+
+Create a UTF-8 `.screeningignore` in each scanned library folder. Enter one case-insensitive rule per line. Blank lines and lines beginning with `#` are ignored.
+
+```text
+# Skip individual files, folders and release labels
+Collection/Bonus.mkv
+Trailer.mp4
+Sample/
+Samples/
+word:sample
+word:samples
+```
+
+A relative path selects a specific item. A bare filename matches anywhere in that library. A trailing slash identifies a directory. A word rule matches a filename token, including a numbered form such as Sample2, while keeping Sampler. Edit the file and choose **Scan for new content**. Removing a rule makes the title eligible again. Scans leave original media untouched.
+
+For display corrections, set `CATALOGUE_OVERRIDES` in the host environment to a JSON object such as `{"Collection/Film.mkv":"Film (2020)"}`. Keys are exact paths relative to a scanned folder. Recreate the stream service after changing display overrides.
+
+## Saved media checks
+
+**Check this page**, **Check season** and **Check media** save successful results. After a restart or rebuild, the next library scan restores codecs, resolution, duration, file size and conversion requirements for unchanged files. New or changed titles need a fresh check. Failed checks can be retried.
+
+Storage remembers converted video resolutions. Deleting a converted copy clears its reference and keeps the original’s check results. For changes made outside the console, refresh Storage or scan the library. A successful library scan removes check results for missing originals.
+
+## Last played
+
+The catalogue shows the latest saved watch-party playback time in your browser’s local time zone. Shows and collections use the most recent time among the matching titles. Unplayed titles have no timestamp. Private screenings keep separate histories.
+
 ## Host checklist
 
 1. Sign in to the management console. In Catalogue, scan for new files after copying media. Run the media check separately if you need codec and readiness details.
 2. Choose a movie, show, season or episode. Prepare converts files ahead of time without starting a screening. Play starts the selection. Queue adds it to the current room. Use Play history for a saved position.
-3. Watch the worker cards for download, conversion and upload progress. Each stage has its own percentage. Two available Macs can prepare different titles. The queue preserves selection order.
+3. Watch the worker cards for download, conversion and upload progress. Each stage has its own percentage. Two available Macs can prepare different titles. When you add movies to an active room, cached copies join the playback queue immediately in selection order. They can play before titles still waiting for conversion.
 4. Open Watch as host for room controls. Give guests the guest link or the stream address and six-digit code. Anyone with the host link can control the room.
 5. Check Guest Activity. Host tabs are labelled separately. Mbps is measured delivery over a short interval. Zero can mean a browser is playing from its buffer.
 
@@ -54,8 +88,12 @@ The booth saves the list only after a successful scan. An inaccessible folder, a
 
 ## Private screenings
 
-Choose **Private → New screening**, search for a movie or episode and select it. Optionally enable Quiet Light or enter an invitation address. Choose **Prepare & Play**. Up to two private sessions can coexist with the watch party. Preparation waits for the shared conversion lane. The link appears once video and audio are ready. Check email status and copy the link manually if delivery fails.
+Choose **Private → New screening**, search for a movie or episode and select it. Optionally enable Quiet Light or enter an invitation address. Choose **Prepare & Play**. Up to two private sessions can coexist with the watch party. A private screening and the watch party can prepare different titles concurrently on available workers. Waiting private screenings get the next compatible worker. Running conversions finish normally, and the standard queue continues on available workers. When both need the same conversion, they share the result. The link appears once video and audio are ready. Check email status and copy the link manually if delivery fails.
 
-Anyone with the link can watch and seek this title. Use one viewer per link. Opening the link resumes playback, sometimes requiring a tap. Select High, Auto, 720p, 480p or audio only. Lower resolutions may take time. CC lists available subtitles. Quiet Light starts at 55% brightness and can be adjusted up to 100%. It does not remove flashes. Native fullscreen, HDR and picture-in-picture may bypass filters.
+Anyone with the link can watch and seek this title. Use one viewer per link. Opening the link resumes playback, sometimes requiring a tap. Select High, Auto, 720p, 480p or audio only. Lower resolutions may take time. CC lists available subtitles. Storage marks video copies linked to a current Quiet Light session. The standard queue reuses these files at normal brightness without another conversion. Quiet Light starts at 55% brightness and can be adjusted up to 100%. It does not remove flashes. Native fullscreen, HDR and picture-in-picture may bypass filters.
 
 End session revokes the link. Otherwise it expires after 72 hours without playback progress, starting at readiness or completion. Reopening after completion starts a replay. Lower resolutions may need preparation again. Ending the main room leaves private screenings available.
+
+## Jump to a title
+
+In an alphabetical catalogue list, select a letter above the results to jump to its first match across all pages. Use **#** for numbers and symbols. Grey letters have no matches under the current filters. Choose Title A–Z or Title Z–A inside a season or collection to enable jumps.

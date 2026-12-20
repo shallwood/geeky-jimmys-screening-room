@@ -371,6 +371,7 @@ function drawCache(){
    for(const item of items.sort((a,b)=>sortText(a.title,b.title)||sortText(a.quality,b.quality))){
      const line=node('div','','cacheRow'),info=node('div');
      info.append(node('b',item.title),node('small',[cacheKind(item.quality),item.resolution,cacheSize(item.size),item.source].filter(Boolean).join(' · ')));
+     if(item.quiet_session)info.append(node('small','☾ Quiet Light session · Standard brightness in cache','quietCache'));
      const keep=node('label','','cacheKeep'),check=node('input');
      check.type='checkbox';check.checked=!!item.locked;
      check.setAttribute('aria-label','Lock '+cacheKind(item.quality)+' for '+item.title);
@@ -632,6 +633,9 @@ const workerSpace=n=>n==null?'Unavailable':(n/1073741824).toFixed(1)+' GiB';
 function renderActivity(panel,j,ready){
  const workers=j.workers||[],now=Date.now(),extras=[...(j.quality_jobs||[])];
  if(j.parallel_job)extras.push(j.parallel_job);
+ const privateJobs=j.private_jobs||[];
+ const backgroundJobs=j.background_jobs||[];
+ extras.push(...privateJobs,...backgroundJobs);
  for(const w of workers)seenWorkers.set(w.name,now);
  const waiting=j.mode==='Waiting for next slot';
  const active=j.busy&&!waiting;
@@ -639,6 +643,7 @@ function renderActivity(panel,j,ready){
  const pending=j.pending?.length||0;
  heading.append(node('strong','Conversion activity'),node('small',ready+' ready · '+pending+' pending'));
  const parts=[heading];
+ if(j.background?.length)parts.push(node('small',j.background.length+' remaining in background preparation'));
  function taskSummary(task,kind){
    const j=task;
    const line=node('div','','activityLine');
@@ -663,7 +668,7 @@ function renderActivity(panel,j,ready){
  if(waiting)parts.push(node('small','Waiting for a queue slot'));
  if(!active&&!waiting&&!extras.length&&!j.quality_waiting?.length)parts.push(node('small','No conversion running'));
  for(const task of extras){
-   taskSummary(task,task===j.parallel_job?'Preparing ahead':task.quality==='audio'?'Audio only':task.quality+'p');
+   taskSummary(task,privateJobs.includes(task)?'Private screening':backgroundJobs.includes(task)?'Background':task===j.parallel_job?'Preparing ahead':task.quality==='audio'?'Audio only':task.quality+'p');
  }
  const counts=new Map();
  for(const q of j.quality_waiting||[])counts.set(q,(counts.get(q)||0)+1);
@@ -684,7 +689,7 @@ function renderActivity(panel,j,ready){
    const roots=w.roots?.map(r=>r==='extra'?'Additional libraries':r==='tv'?'TV':r==='smb-tv'?'SMB TV':r==='smb'?'SMB Movies':'Movies').join(' + ')||'';
    item.append(line);if(!w.local)item.append(node('small',[roots,w.age!=null?'Last seen '+w.age+'s ago':''].filter(Boolean).join(' · ')));
    for(const task of tasks){
-     const quality=task===j.parallel_job?task.title:task.quality==='audio'?'Audio only':task.quality?task.quality+'p':'';
+     const quality=privateJobs.includes(task)?'Private screening':backgroundJobs.includes(task)?'Background':task===j.parallel_job?task.title:task.quality==='audio'?'Audio only':task.quality?task.quality+'p':'';
      const stage=task.quality==='audio'?'Encoding':stageName(task);
      const label=[quality,stage].filter(Boolean).join(' · ');
      const progress=node('div','','activityLine');
@@ -719,8 +724,11 @@ function libraryStatus(d){
  if(!historyBusy&&historyKey!==key){
    historyBusy=true;
    api('history').then(data=>{
+     const refresh=idleNow()||Object.entries(data.progress).some(([title,h])=>
+       !progress[title]||h.ended!==progress[title].ended||
+       Math.floor(h.last_played/60)!==Math.floor(progress[title].last_played/60));
      historyKey=key;renderHistory(data);
-     if(idleNow())showRows();
+     if(refresh)showRows();
    }).catch(err=>notify(err.message)).finally(()=>historyBusy=false);
  }
  $('nowTitle').textContent=d.title?d.state.toUpperCase()+' · '+shortName(d.title):'Ready to play';
@@ -746,7 +754,7 @@ function libraryStatus(d){
  $('checkAll').disabled=!s.checking&&(s.running||!library.length||version!==s.version);
  $('checkAll').textContent=s.checking?'Stop media check · '+s.check_done+' / '+s.check_total:'Check media · entire library';
  if(!$('library').hidden)refreshDetails();
- const mode=[s.checking,s.detail_revision,j.busy,j.mode,j.assigned,j.title,j.failed?.join(),idleNow(),d.party,d.basic,j.pending?.length,d.queue.length,s.running,s.version].join();
+ const mode=[s.checking,s.detail_revision,j.busy,j.mode,j.assigned,j.title,j.failed?.join(),j.background?.length,idleNow(),d.party,d.basic,j.pending?.length,d.queue.length,s.running,s.version].join();
  if(previousMode!==mode){previousMode=mode;showRows();}
  else if(j.busy){
    const badge=document.querySelector('#results .badge[data-state="active"]');
@@ -770,6 +778,12 @@ async function refreshDetails(){
  }catch(e){notify(e.message);}
  finally{checking=false;}
 }
+const localPlayTime=new Intl.DateTimeFormat(undefined,{
+ year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'
+});
+function appendLastPlayed(container,stamp){
+ if(Number.isFinite(stamp)&&stamp>0)container.append(node('small','Last played · '+localPlayTime.format(stamp*1000)));
+}
 function catalogueStates(){
  const j=current.scan.job,queued=new Set([...current.queue,...(j.pending||[])]),failed=new Set(j.failed||[]);
  const counts={all:library.length,ready:0,needs:0,active:0,queued:0,failed:0,unknown:0};
@@ -785,7 +799,7 @@ function catalogueStates(){
    b.dataset.state=k;b.setAttribute('aria-pressed',String(filter===k));
    b.append(node('small',labels[k]),node('strong',counts[k].toLocaleString()));return b;
  }));
- $('coverage').textContent='Login finds new files. Check media reads codecs and duration without converting.';
+ $('coverage').textContent='Check media saves codecs and duration for future visits. New or changed files need a fresh check.';
 }
 function mediaDetails(t,info){
  const j=current.scan.job;
@@ -808,11 +822,41 @@ function enter(k,g='',n=''){
  $('search').value='';$('sort').value='default';showRows();
 }
 const categories={all:'All titles',movie:'Movies',show:'TV shows',collection:'Collections',new:'New this scan'};
+const alphabetKeys='#ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+function titleInitial(text){
+ const initial=String(text).trim().normalize('NFKD').toUpperCase()[0];
+ return initial&&/[A-Z]/.test(initial)?initial:'#';
+}
+function updateAlphabet(rows,label,enabled,jumpToTitle){
+ const bar=$('alphabet');
+ bar.hidden=!enabled||!rows.length;
+ if(bar.hidden)return;
+ const first=new Map();
+ rows.forEach((item,i)=>{
+   const key=titleInitial(label(item));
+   if(!first.has(key))first.set(key,i);
+ });
+ if(!bar.children.length){
+   for(const key of alphabetKeys){
+     const b=node('button',key);
+     b.type='button';
+     b.title=key==='#'?'Numbers and symbols':'Jump to '+key;
+     b.setAttribute('aria-label',b.title);
+     bar.append(b);
+   }
+ }
+ for(const b of bar.children){
+   const i=first.get(b.textContent);
+   b.disabled=i===undefined;
+   b.onclick=b.disabled?null:()=>jumpToTitle(i);
+ }
+}
 function showRows(){
  if(!current)return;
  catalogueStates();
  const query=$('search').value.trim().toLowerCase(),sort=$('sort').value;
  const grouping=!group&&(kind==='show'||kind==='collection');
+ const preparing=new Set(current.scan.job.background||[]);
  const idle=idleNow(),locked=current.scan.running||current.scan.version!==version||(!current.party&&current.state!=='idle');
  $('types').replaceChildren(...Object.entries(categories).map(([k,v])=>button(v,()=>enter(k),false,k===kind)));
  let rows=library.filter(t=>(kind==='all'||kind===t.kind||(kind==='new'&&t.fresh)||
@@ -834,10 +878,11 @@ function showRows(){
      const item=index.get(t.group);
      item.count++;if(t.state==='ready')item.ready++; if(t.season!=null)item.seasons.add(t.season);
      item.year=Math.max(item.year,t.year||0);
+     item.lastPlayed=Math.max(item.lastPlayed||0,progress[t.title]?.last_played||0);
    }
    rows=[...index.values()];
  }
- const title=t=>grouping?t.title:shortName(t.title);
+ const title=t=>grouping?t.title:group&&t.episode!=null?t.name:shortName(t.title);
  rows.sort((a,b)=>{
    const alpha=sortText(title(a),title(b));
    if(sort==='az')return alpha;
@@ -862,14 +907,24 @@ function showRows(){
    }
    batch.append(button((idle?'▶ Play ':'＋ Queue ')+scope+' ('+rows.length+')',()=>choose(ordered),locked||rows.length>available));
    if(kind==='show'&&season!==''&&ordered.some(t=>!t.prepared&&t.requirement!=='Ready')){
-     const prepare=button(scope==='season'?'Prepare season':'Prepare selection',()=>run('prepare-selection',{indices:ordered.map(t=>t.i),version}),locked||current.scan.job.busy||ordered.length>1000);
-     prepare.title='Prepare files without starting playback';batch.append(prepare);
+     const prepare=button(scope==='season'?'Prepare season':'Prepare selection',()=>run('prepare-selection',{indices:ordered.map(t=>t.i),version}),locked||ordered.length>1000||ordered.every(t=>t.prepared||t.requirement==='Ready'||preparing.has(t.title)));
+     prepare.title='Prepare in the background after private screenings and playback requests';batch.append(prepare);
    }
    if(rows.length>available)batch.append(node('small','Narrow the selection to '+available+' titles or fewer.'));
  }
  const results=$('results'); results.replaceChildren();
  results.className=grouping?'groupGrid':'titleList';
  const size=24;
+ const alphabetical=sort==='az'||sort==='za'||(sort==='default'&&!group);
+ updateAlphabet(rows,title,alphabetical,index=>{
+   page=Math.floor(index/size);
+   showRows();
+   const target=results.children[index%size];
+   if(!target)return;
+   target.tabIndex=-1;
+   target.focus({preventScroll:true});
+   target.scrollIntoView({block:'start'});
+ });
  page=Math.min(page,Math.max(0,Math.ceil(rows.length/size)-1));
  const slice=rows.slice(page*size,page*size+size);
  if(!grouping&&slice.length){
@@ -883,15 +938,24 @@ function showRows(){
      const tile=button('',()=>enter(kind,t.title));
      tile.append(node('span',kind==='show'?'TV SHOW':'COLLECTION','eyebrow'),node('b',t.title),
        node('small',kind==='show'?t.seasons.size+' seasons · '+t.count+' episodes':t.count+' movies'));
-     tile.append(node('small',t.ready+' ready to play'));results.append(tile);continue;
+     tile.append(node('small',t.ready+' ready to play'));
+     appendLastPlayed(tile,t.lastPlayed);results.append(tile);continue;
    }
-   const info=node('span',group&&t.episode!=null?t.name:title(t));
+   const info=node('span',title(t));
    info.title=t.file;
    const code=t.episode!=null?'S'+String(t.season).padStart(2,'0')+' E'+String(t.episode).padStart(2,'0')+(t.end?'–'+t.end:''):typeOf(t);
    const h=progress[t.title];
    info.append(node('small',(group?code:typeOf(t))+(h?(h.ended?' · Watched':' · '+clock(h.position)) : '')));
+   appendLastPlayed(info,h?.last_played);
    mediaDetails(t,info);
    const entry=row(info,button(idle?(h&&!h.ended?'Resume':'▶ Play'):'＋ Queue',()=>choose([t]),locked));
+   if(preparing.has(t.title)){
+     info.append(node('small','Background preparation'));
+   }else if(!t.prepared&&t.requirement!=='Ready'&&t.state!=='active'){
+     const prep=button('Prepare',()=>run('prepare-selection',{indices:[t.i],version}),locked);
+     prep.title='Prepare in the background without adding to playback';
+     entry.insertBefore(prep,entry.lastChild);
+   }
    if(!idle&&current.state==='idle'&&['ready','unknown'].includes(t.state)){
      const now=button('▶ Play now',()=>run('play-selection',{indices:[t.i],version,resume:true}),locked);
      now.title='Start this title if ready and keep the current conversion queued';

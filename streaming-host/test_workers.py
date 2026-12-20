@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -11,6 +12,55 @@ import workers
 
 
 class MacTest(unittest.TestCase):
+    def test_private_takes_next_encoder_then_room_resumes(self):
+        lock=threading.Lock()
+        lock.acquire()
+        private=dict(private=True,source=Path('/media/movie.mkv'))
+        room={}
+        order=[]
+        def encode(src,dest,job,plan):
+            order.append(src)
+        def launch(src,job):
+            t=threading.Thread(target=prepare.dispatch,args=(src,'output',job,(0,False,True)),daemon=True)
+            t.start()
+            for _ in range(200):
+                if job.get('mode')=='Waiting for worker':
+                    return t
+                time.sleep(.01)
+            self.fail('Job did not wait for the occupied encoder')
+        with patch.object(prepare,'_local_video_lock',lock),patch.object(workers,'pool',return_value=None),patch.object(prepare,'local_convert',side_effect=encode):
+            try:
+                standard=launch(Path('/tv/episode.mkv'),room)
+                workers.prioritize(private)
+                priority=launch(private['source'],private)
+                lock.release()
+                priority.join(3)
+                standard.join(3)
+                self.assertEqual(order,[private['source'],Path('/tv/episode.mkv')])
+            finally:
+                workers.release_priority(private)
+                room['cancelled']=private['cancelled']=True
+
+    def test_private_reserves_compatible_mac_then_releases_priority(self):
+        private=dict(private=True,source=Path('/media/movie.mkv'))
+        workers.prioritize(private)
+        try:
+            self.assertTrue(workers.private_first(Path('/tv/episode.mkv'),{},dict(roots=['movies','tv'])))
+            self.assertFalse(workers.private_first(Path('/tv/episode.mkv'),{},dict(roots=['tv'])))
+            self.assertFalse(workers.private_first(private['source'],{}))
+            workers.release_priority(private)
+            self.assertFalse(workers.private_first(Path('/tv/episode.mkv'),{},dict(roots=['movies','tv'])))
+        finally:
+            workers.release_priority(private)
+
+    def test_waiting_conversion_rechecks_mac(self):
+        lock=threading.Lock()
+        lock.acquire()
+        with patch.object(prepare,'_local_video_lock',lock),patch.object(workers,'pool',return_value=True),patch.object(workers,'request',side_effect=[False,True]) as request,patch.object(prepare,'local_convert') as local:
+            prepare.dispatch(Path('/tv/episode.mkv'),'output',{},(0,False,True))
+            self.assertEqual(request.call_count,2)
+            local.assert_not_called()
+
     def test_worker_preferred(self):
         with patch.dict(os.environ,BOOTH_WORKERS='/unused'), patch.object(workers,'request',return_value=True) as request, patch.object(prepare,'convert') as local:
             for plan,mode in [((0,True,True),'Remuxing'),((0,True,False),'Converting audio'),((0,False,True),'Converting video')]:
@@ -134,8 +184,8 @@ class ConcurrentScanTest(unittest.TestCase):
             entered=threading.Event()
             resume=threading.Event()
             lookup=prep.lookup
-            def pause(mapping):
-                snapshot=lookup(mapping)
+            def pause(mapping,copies=None):
+                snapshot=lookup(mapping,copies)
                 entered.set()
                 resume.wait(4)
                 return snapshot

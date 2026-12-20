@@ -19,10 +19,61 @@ class History:
             updated INTEGER, position REAL, duration REAL, state TEXT)''')
         self.db.execute("""CREATE TABLE IF NOT EXISTS room(
             id INTEGER PRIMARY KEY CHECK(id=1), guest TEXT, host TEXT, code TEXT)""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS media_checks(
+            source BLOB PRIMARY KEY, fingerprint TEXT NOT NULL, version INTEGER NOT NULL,
+            requirement TEXT NOT NULL, video TEXT NOT NULL, audio TEXT NOT NULL,
+            width INTEGER, height INTEGER, size INTEGER NOT NULL, seconds INTEGER NOT NULL)""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS media_copies(
+            name TEXT PRIMARY KEY, signature TEXT, resolution TEXT)""")
         self.active = None
         self.last = None
         self.revision = 0
         self.failed = False
+
+    # Increment when the probe fields or compatibility rules change.
+    CHECK_VERSION = 1
+
+    def media_checks(self, fingerprints):
+        sources={os.fsencode(path):path for path in fingerprints}
+        result={}
+        stale=[]
+        for row in self.db.execute('SELECT * FROM media_checks'):
+            path=sources.get(row['source'])
+            if path is None or row['version']!=self.CHECK_VERSION or row['fingerprint']!=fingerprints[path]:
+                stale.append((row['source'],))
+            else:
+                result[path]={field:row[field] for field in
+                              ('requirement','video','audio','width','height','size','seconds')}
+        if stale:
+            with self.db:
+                self.db.executemany('DELETE FROM media_checks WHERE source=?',stale)
+        return result
+
+    def save_media_check(self,path,fingerprint,info):
+        with self.db:
+            self.db.execute("""INSERT OR REPLACE INTO media_checks
+                (source,fingerprint,version,requirement,video,audio,width,height,size,seconds)
+                VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (os.fsencode(path),fingerprint,self.CHECK_VERSION,info['requirement'],
+                 info['video'],info['audio'],info['width'],info['height'],info['size'],info['seconds']))
+
+    def sync_copies(self,names):
+        # Only filenames generated from source fingerprints. Never load a playback path from SQLite.
+        known={row[0] for row in self.db.execute('SELECT name FROM media_copies')}
+        if names!=known:
+            with self.db:
+                self.db.executemany('DELETE FROM media_copies WHERE name=?',((n,) for n in known-names))
+                self.db.executemany('INSERT INTO media_copies(name) VALUES(?)',((n,) for n in names-known))
+
+    def note_copy(self,path,removed=False):
+        try:
+            with self.db:
+                if removed:
+                    self.db.execute('DELETE FROM media_copies WHERE name=?',(path.name,))
+                else:
+                    self.db.execute('INSERT OR IGNORE INTO media_copies(name) VALUES(?)',(path.name,))
+        except sqlite3.Error:
+            pass  # A later inventory reconciles the index with disk.
 
     def start(self, s):
         """Keep playback durable independently of telemetry and connected viewers."""
@@ -78,5 +129,6 @@ class History:
             'SELECT title,updated,position,duration,state FROM plays ORDER BY id DESC LIMIT 100')]
 
     def progress(self):
-        return {r['source']:dict(order=r["id"],position=r['position'],duration=r['duration'],ended=r['state']=='ended')
+        return {r['source']:dict(order=r["id"],last_played=r["updated"] or r["started"],
+                                 position=r['position'],duration=r['duration'],ended=r['state']=='ended')
                 for r in self.db.execute('SELECT * FROM plays WHERE id IN (SELECT MAX(id) FROM plays GROUP BY source)')}

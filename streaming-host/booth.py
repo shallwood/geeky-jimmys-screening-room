@@ -6,6 +6,7 @@ import queue
 import stat
 import shutil
 import sqlite3
+import weakref
 import csv
 import io
 import json
@@ -61,8 +62,13 @@ CACHE_FILE = re.compile(r'([a-f0-9]{64})(?:\.(audio|480|720))?\.mp4')
 
 class CacheDimensions:
     """Probe at most one cached video at a time, outside the session lock."""
-    def __init__(self):
-        self.values={}
+    def __init__(self,session):
+        self.session=weakref.ref(session)
+        try:
+            self.values={r[0]:r[1] for r in session.history.db.execute(
+                'SELECT signature,resolution FROM media_copies WHERE resolution IS NOT NULL')}
+        except sqlite3.Error:
+            self.values={}
         self.jobs=queue.Queue(maxsize=128)
         threading.Thread(target=self.run,daemon=True,name='cache-dimensions').start()
 
@@ -87,6 +93,16 @@ class CacheDimensions:
             except (OSError,subprocess.SubprocessError):
                 pass
             self.values[key]=value
+            session=self.session()
+            if value and session is not None:
+                try:
+                    with session.lock,session.history.db as db:
+                        if path.is_file() and not path.is_symlink():
+                            db.execute('INSERT OR REPLACE INTO media_copies(name,signature,resolution) VALUES(?,?,?)',
+                                       (path.name,key,value))
+                except sqlite3.Error:
+                    pass
+            del session
             self.jobs.task_done()
 
 
@@ -98,7 +114,7 @@ def cache_inventory(s, target_id=None, lock=None):
     if not cache or not cache.is_dir() or cache.is_symlink():
         return 409,'Media cache unavailable'
     if not hasattr(s.monitor,'dimensions'):
-        s.monitor.dimensions=CacheDimensions()
+        s.monitor.dimensions=CacheDimensions(s)
     records={row['title']:row for row in lib.records or []}
     sources={p:t for t,p in s.catalog.items()}
     keys={path.stem:src for src,path in prep.keys.items() if path.parent==cache}
@@ -106,6 +122,8 @@ def cache_inventory(s, target_id=None, lock=None):
     for title,path,_ in s.queue:
         queued.update((path,s.catalog.get(title)))
     working=set()
+    working.update(prep.private_jobs)
+    working.update(prep.background_jobs)
     if prep.job.get('busy'):
         working.update((prep.job.get('source'),s.catalog.get(prep.job.get('title'))))
     if prep.ahead and not prep.ahead['done'].is_set():
@@ -113,7 +131,10 @@ def cache_inventory(s, target_id=None, lock=None):
     busy_keys={p.name[:64] for p,j in prep.variants.items() if not j.get('finished')}
     active={s.path,s.source_file()} if s.token or s.active else set()
     active.update(prep.private_sources)
+    quiet_keys={r['fingerprint'] for r in s.private.rows.values()
+                if r['quiet'] and not r.get('error') and r['expires']>time.time()}
     items=[]
+    names=set()
     for path in cache.iterdir():
         match=CACHE_FILE.fullmatch(path.name)
         if not match:
@@ -124,6 +145,7 @@ def cache_inventory(s, target_id=None, lock=None):
             continue
         if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or path in sources:
             continue
+        names.add(path.name)
         key,q=match.groups()
         src=keys.get(key)
         title=sources.get(src)
@@ -172,6 +194,7 @@ def cache_inventory(s, target_id=None, lock=None):
                 if locked or reason:
                     return 409,'Protected copy · '+(reason or 'Locked')
                 path.unlink()
+            s.history.note_copy(path,removed=True)
             s.monitor.dimensions.values.pop(uid,None)
             if src is not None and prep.ready.get(src)==path:
                 prep.ready.pop(src)
@@ -182,9 +205,21 @@ def cache_inventory(s, target_id=None, lock=None):
             return 200,dict(removed=st.st_size)
         resolution=None if q=='audio' else s.monitor.dimensions.get(uid,path)
         items.append(dict(id=uid,title=label,group=group,resolution=resolution,source=info.get('source',''),
+                          quiet_session=q!='audio' and base.name in quiet_keys,
                           quality=q or 'main',size=st.st_size,locked=prep.locked(path),protected=reason))
     if target_id is not None:
         return 409,'Copy changed or already removed. Refresh Storage.'
+    try:
+        s.history.sync_copies(names)
+    except sqlite3.Error:
+        s.monitor.event('Could not save cache inventory')
+    missing=[src for src,path in prep.ready.items() if path==prep.keys.get(src)
+             and path.name not in names and not path.is_file()]
+    if missing:
+        for src in missing:
+            prep.ready.pop(src,None)
+        lib.bump()
+        lib.detail_revision+=1
     return 200,dict(items=items)
 
 

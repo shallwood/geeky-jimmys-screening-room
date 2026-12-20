@@ -7,10 +7,11 @@ import os
 import gpu_monitor
 import re
 import secrets
+import sqlite3
 import threading
 from pathlib import Path
 
-from booth import now
+from booth import now, CACHE_FILE
 
 from workers import FORMATS
 IGNORE = {'trashbox','temporary items','@eadir','recycle bin','recycler','system volume information','lost+found','subs','subtitles'}
@@ -22,21 +23,54 @@ def label(path):
     return name.strip() or path.stem
 
 
-def discover(root, configured, excluded=()):
+def ignore_rules(root):
+    """Read exact relative paths, bare names and filename words on each scan."""
+    config=root/'.screeningignore'
+    files,folders,words=set(),set(),set()
+    if config.is_file() and not config.is_symlink():
+        with config.open(encoding='utf-8-sig') as rules:
+            for line in rules:
+                rule=line.strip().casefold()
+                if not rule or rule.startswith('#'):
+                    continue
+                if rule.startswith('word:'):
+                    words.add(rule[5:].strip())
+                elif rule.endswith('/'):
+                    folders.add(rule.rstrip('/'))
+                else:
+                    files.add(rule)
+
+    def ignored(path,folder=False):
+        names=folders if folder else files
+        if path.name.casefold() in names or path.relative_to(root).as_posix().casefold() in names:
+            return True
+        if folder or not words:
+            return False
+        tokens=re.findall(r'[^\W_]+',path.stem.casefold())
+        return any(t in words or t.rstrip('0123456789') in words for t in tokens)
+
+    return ignored
+
+
+def discover(root, configured, excluded=(), overrides=None):
+    overrides = overrides or {}
+    ignored=ignore_rules(root)
     found = {}
     def fail(error):
         raise error
     for folder,dirs,files in os.walk(root,onerror=fail,followlinks=False):
         dirs[:] = sorted(d for d in dirs if not d.startswith(('.', '#','$'))
-                         and d.casefold() not in IGNORE and Path(folder)/d not in excluded and not (Path(folder)/d).is_symlink())
+                         and d.casefold() not in IGNORE and Path(folder)/d not in excluded
+                         and not ignored(Path(folder)/d,folder=True) and not (Path(folder)/d).is_symlink())
         for name in sorted(files):
             path = Path(folder)/name
             if (name.startswith('.') or path.suffix.lower() not in FORMATS or
-                    path.is_symlink() or not path.is_file() or path.stat().st_size == 0):
+                    ignored(path) or path.is_symlink() or not path.is_file()
+                    or path.stat().st_size == 0):
                 continue
             if not path.resolve(strict=True).is_relative_to(root):
                 continue
-            found[path] = label(path)
+            found[path]=overrides.get(path.relative_to(root).as_posix(),label(path))
     mapping = {k:p for k,p in configured.items() if p in found}
     reserved = set(mapping.values())
     names = {k.casefold() for k in mapping}
@@ -64,6 +98,7 @@ class Catalogue:
         self.location_revision = secrets.token_hex(12)
         self.records = None
         self.details = {}
+        self.fingerprints = {}
         self.detail_revision = 0
         self.checking = False
         self.check_list = []
@@ -155,7 +190,7 @@ class Catalogue:
                 type(i)!=int or not 0<=i<len(self.records) for i in indices):
             return 400,'Invalid selection'
         paths=dict.fromkeys(session.catalog[self.records[i]['title']] for i in indices)
-        self.check_list=[(p,self.prep.keys.get(p)) for p in paths if
+        self.check_list=[(p,self.fingerprints[p]) for p in paths if
                          self.details.get(p,{}).get('requirement') in (None,'Check failed')]
         if not self.check_list:
             return 409,'These files have already been checked'
@@ -181,10 +216,18 @@ class Catalogue:
                 if path.resolve(strict=True)!=path:
                     raise ValueError
                 prepare.inspect(path,info)
+                # A replacement during the scan or probe must never inherit the old result.
+                if prepare.fingerprint(path)!=key:
+                    raise ValueError('File changed during check')
             except Exception:
                 info={'requirement':'Check failed'}
             with session.lock:
-                if key==self.prep.keys.get(path) and not self.check_stop:
+                if key==self.fingerprints.get(path) and not self.check_stop:
+                    if info['requirement']!='Check failed':
+                        try:
+                            session.history.save_media_check(path,key,info)
+                        except (sqlite3.Error,OverflowError):
+                            session.monitor.event('Could not save media check · using memory')
                     self.details[path]=info
                     self.detail_revision+=1
                 self.check_done+=1
@@ -211,7 +254,17 @@ class Catalogue:
                 roots.append((root,row['type']=='tv'))
                 source_info[root]=row
             new,records = index_files(roots,self.configured,source_info)
-            keys,ready = self.prep.lookup(new)
+            copies=None
+            if self.prep.cache:
+                try:
+                    with os.scandir(self.prep.cache) as entries:
+                        copies={entry.name for entry in entries if CACHE_FILE.fullmatch(entry.name)
+                                and entry.is_file(follow_symlinks=False)}
+                except OSError:
+                    pass
+            keys,ready = self.prep.lookup(new,copies)
+            fingerprints={p:keys[p].stem if p in keys else prepare.fingerprint(p)
+                          for p in set(new.values())}
             if self.render_root and self.render_root.is_dir():
                 base = self.render_root.resolve()
                 for row in records:
@@ -246,7 +299,7 @@ class Catalogue:
                         return
                 # A job may have published its validated file after lookup().
                 for source,dest in self.prep.ready.items():
-                    if keys.get(source)==dest and source not in ready and dest.is_file():
+                    if keys.get(source)==dest and source not in ready and dest.is_file() and not dest.is_symlink():
                         ready[source]=dest
                 if candidate is not None:
                     with session.history.db:
@@ -259,8 +312,23 @@ class Catalogue:
                 removed = before-after
                 for row in records:
                     row['fresh'] = new[row['title']] in self.added
-                self.details={p:d for p,d in self.details.items() if p in keys and keys[p]==self.prep.keys.get(p)
-                              and d.get('requirement')!='Check failed'}
+                try:
+                    restored=session.history.media_checks(fingerprints)
+                except sqlite3.Error:
+                    restored={}
+                    session.monitor.event('Could not load saved media checks')
+                if copies is not None:
+                    copies.update(path.name for src,path in ready.items() if keys.get(src)==path)
+                    try:
+                        session.history.sync_copies(copies)
+                    except sqlite3.Error:
+                        session.monitor.event('Could not save cache inventory')
+                # Keep checks that completed during discovery, even if SQLite was busy.
+                restored.update({p:d for p,d in self.details.items()
+                                 if p in fingerprints and fingerprints[p]==self.fingerprints.get(p)
+                                 and d.get('requirement')!='Check failed'})
+                self.fingerprints=fingerprints
+                self.details=restored
                 self.detail_revision+=1
                 self.prep.failed={t for t in self.prep.failed if t in new and new[t]==session.catalog.get(t)}
                 self.prep.keys,self.prep.ready = keys,ready
@@ -278,10 +346,10 @@ EP = re.compile(r'(?i)(?<![a-z0-9])(?:s(\d{1,2})[ ._-]*e|(\d{1,2})x)(\d{1,3})(?:
 SEASON = re.compile(r'(?i)^(?:season[ ._-]*|s)(\d{1,2})\b')
 
 
-def classify(path, root, tv, grouped):
+def classify(path, root, tv, grouped, display=None):
     relative = path.relative_to(root)
     folders = relative.parts[:-1]
-    name = label(path)
+    name = display or label(path)
     match = EP.search(name)
     year = re.search(r'\b(?:19|20)\d{2}\b',name)
     season = next((int(m[1]) for f in folders if (m:=SEASON.match(f))),None)
@@ -311,9 +379,12 @@ def classify(path, root, tv, grouped):
 def index_files(roots, configured, source_info=None):
     mapping = {}
     metadata = []
+    overrides=json.loads(os.getenv('CATALOGUE_OVERRIDES') or '{}')
+    if not isinstance(overrides,dict) or any(not isinstance(v,str) or not v.strip() for v in overrides.values()):
+        raise ValueError('Invalid catalogue overrides')
     excluded=set(source_info or {})
     for root,tv in roots:
-        files = discover(root,{} if tv else configured,excluded)
+        files = discover(root,{} if tv else configured,excluded,overrides)
         counts = {}
         for p in files.values():
             parts = p.relative_to(root).parts
@@ -321,7 +392,7 @@ def index_files(roots, configured, source_info=None):
                 counts[parts[0]] = counts.get(parts[0],0)+1
         grouped = {k for k,v in counts.items() if v>1}
         for title,p in files.items():
-            info = classify(p,root,tv,grouped)
+            info = classify(p,root,tv,grouped,overrides.get(p.relative_to(root).as_posix()))
             if info['kind']=='show' and info['episode'] is not None and p not in configured.values():
                 title = f"{info['group']} S{info['season']:02}E{info['episode']:02}"
                 if info['end'] is not None:

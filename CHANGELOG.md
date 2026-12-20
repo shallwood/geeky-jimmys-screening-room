@@ -4,6 +4,22 @@ This log summarizes repository milestones. Commit references identify source sna
 
 ## Unreleased
 
+- Each library reads its own .screeningignore on every scan. Edit file, folder or word rules to hide samples and other extras. Display title overrides keep original filenames intact.
+
+- Catalogue entries show Last played in the browser’s local time zone when watch-party history exists. Shows and collections display the most recent play among their listed titles.
+
+- Media checks and converted video resolutions now survive restarts and rebuilds that retain the booth database. Library scans reuse checks for unchanged files and clear stale entries. Removing a converted copy preserves the original’s media details.
+
+- Use Prepare on a movie or episode, or Prepare season, to convert titles in the background without adding them to playback. Private screenings get first choice of workers, followed by the two upcoming playback slots. Background jobs use spare capacity and show separate progress in the console.
+
+- Cached movies added to an active room now join the playback queue in selection order without waiting for an ongoing conversion. Missing copies stay in the preparation queue.
+
+- Waiting private screenings get priority on the next compatible worker. Running jobs finish normally and the watch party continues on available workers. A new series can start on an available worker while a private movie converts. Requests for the same title share the completed file. The console shows private conversion progress separately.
+
+- Storage identifies cached videos associated with a Quiet Light session. The brightness filter stays in the private player.
+
+- Added catalogue jumps across pages for numbers, symbols and A–Z. Unavailable initials are greyed out.
+
 - Added independent private screenings with resumable links, optional Mailjet invitations, Quiet Light, captions and selectable quality.
 
 - Added library location settings with automatic mount import, folder browsing, separate movie and TV locations, and scan validation before saving.

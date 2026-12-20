@@ -202,3 +202,10 @@ html:has(#transport:not([hidden])){--transport-offset:50px}
 #privateStats strong{color:#91ceff}
 .endPrivate{display:block;color:#ffa7ab;margin-top:14px}
 @media(max-width:850px){#private{margin:10px}#privateDetail{grid-template-columns:minmax(0,1fr)}}
+
+.cacheRow small.quietCache{color:#91ceff}
+#alphabet{display:grid;grid-template-columns:repeat(auto-fit,minmax(32px,1fr));gap:4px;margin:10px 0 16px}
+#alphabet button{min-height:36px;padding:4px 0;font-weight:650;color:#acd6ff}
+#alphabet button:disabled{background:transparent;color:#788594;border-color:transparent;opacity:1;cursor:default}
+#results>[tabindex="-1"]{scroll-margin-top:12px}
+#results>[tabindex="-1"]:focus{outline:2px solid #55adff;outline-offset:-2px;background:#122d4c}

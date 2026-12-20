@@ -18,12 +18,42 @@ def wait(predicate):
 
 
 class TestCatalogue(unittest.TestCase):
+    def test_sample_filter_and_local_labels(self):
+        import json
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            files=['Sample.mkv','sAmPlE 1.mp4','Sample2.avi','Film.sample.mkv',
+                   'Film_SAMPLE.mp4','Samples/Trailer.mp4','Sample/Clip.mp4',
+                   'Sampler.mkv','Film/Feature.mkv','Film/Feature_other.mkv',
+                   'Film/Wrong.1992.mp4','Other/Feature_other.mkv']
+            for name in files:
+                path=root/name
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(b'fixture')
+            rules=root/'.screeningignore'
+            self.assertEqual(len(catalogue.discover(root,{})),len(files))
+            rules.write_text('# Ignore bonus files\n\nSample/\nSamples/\nword:Sample\nFilm/feature_OTHER.mkv\n')
+            labels={'Film/Wrong.1992.mp4':'Correct (1982)'}
+            with patch.dict('os.environ',CATALOGUE_OVERRIDES=json.dumps(labels)):
+                mapping,rows=catalogue.index_files([(root,False)],{})
+            self.assertEqual(set(mapping.values()),{root/n for n in
+                ('Sampler.mkv','Film/Feature.mkv','Film/Wrong.1992.mp4','Other/Feature_other.mkv')})
+            corrected=next(r for r in rows if r['title']=='Correct (1982)')
+            self.assertEqual((corrected['year'],corrected['name']),(1982,'Correct (1982)'))
+            self.assertTrue(all((root/n).exists() for n in files))
+            rules.write_text('Trailer.mp4\n')
+            scanned=catalogue.discover(root,{})
+            self.assertIn(root/'Sample.mkv',scanned.values())
+            self.assertIn(root/'Film/Feature_other.mkv',scanned.values())
+            self.assertNotIn(root/'Samples/Trailer.mp4',scanned.values())
+
     def test_smb_tv(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()
             movies,tv,extra=root/'movies',root/'tv',root/'smb-tv'
             rel=Path('Example/Season 1/S01E01.mkv')
-            seed=movies/'Sample.mp4'
+            seed=movies/'Seed.mp4'
             for path in (seed,tv/rel,extra/rel,extra/rel.with_name('S01E02.mkv')):
                 path.parent.mkdir(parents=True,exist_ok=True)
                 path.write_bytes(b'test')
@@ -124,6 +154,83 @@ class TestCatalogue(unittest.TestCase):
             lib.scan(s)
             self.assertEqual(lib.info['removed'],1)
 
+    def test_saved_checks_and_copies(self):
+        import os
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,BOOTH_CACHE=folder):
+            root=Path(folder).resolve()
+            media=root/'movies'
+            cache=root/'converted'
+            media.mkdir()
+            cache.mkdir()
+            first=media/'First.mp4'
+            second=media/'Second.mp4'
+            sample=Path('test-media/sample.mp4').read_bytes()
+            for path in (first,second):
+                path.write_bytes(sample)
+            def restart():
+                s=Session('First',first,'https://example.invalid')
+                self.addCleanup(s.history.db.close)
+                s.library.root=media
+                s.library.prep.cache=cache
+                s.library.scan(s)
+                self.assertIsNone(s.library.info['error'])
+                return s
+            def check(s,**selection):
+                code,_=booth.dispatch(s,dict(action='check-media',version=s.library.version,**selection))
+                wait(lambda:s.library.checking)
+                return code
+            s=restart()
+            i=next(i for i,t in enumerate(s.library.records) if t['title']=='First')
+            self.assertEqual(check(s,indices=[i]),200)
+            expected=s.library.details[first]
+            self.assertEqual(expected['requirement'],'Ready')
+            self.assertEqual(expected['width'],320)
+            self.assertNotIn(second,s.library.details)
+            copy=s.library.prep.keys[first]
+            copy.write_bytes(sample)
+            with patch.object(catalogue.prepare,'inspect',side_effect=AssertionError) as probe:
+                s=restart()
+                row=next(t for t in booth.dispatch(s,dict(action='catalogue'))[1]['items'] if t['title']=='First')
+                self.assertTrue(row['prepared'])
+                self.assertEqual({k:row[k] for k in expected},expected)
+                self.assertEqual(check(s,indices=[i]),409)
+                probe.assert_not_called()
+            self.assertEqual(s.history.db.execute('SELECT name FROM media_copies').fetchone()[0],copy.name)
+            copy.unlink()
+            s=restart()
+            self.assertFalse(s.library.prep.ready)
+            self.assertFalse(s.history.db.execute('SELECT * FROM media_copies').fetchall())
+            self.assertEqual(s.library.details[first],expected)
+            with patch.object(catalogue.prepare,'inspect',wraps=catalogue.prepare.inspect) as probe:
+                self.assertEqual(check(s,all=True),200)
+                self.assertEqual(probe.call_count,1)
+                self.assertEqual(probe.call_args.args[0],second)
+            st=first.stat()
+            os.utime(first,ns=(st.st_atime_ns,st.st_mtime_ns+2000000000))
+            s=restart()
+            self.assertNotIn(first,s.library.details)
+            self.assertIn(second,s.library.details)
+            st=second.stat()
+            second.write_bytes(sample+b'x')
+            os.utime(second,ns=(st.st_atime_ns,st.st_mtime_ns))
+            s.library.scan(s)
+            self.assertFalse(s.library.details)
+            with patch.object(catalogue.prepare,'inspect',side_effect=ValueError):
+                self.assertEqual(check(s,indices=[i]),200)
+            self.assertEqual(s.library.details[first]['requirement'],'Check failed')
+            self.assertFalse(restart().library.details)
+            self.assertEqual(s.history.db.execute('SELECT count(*) FROM media_checks').fetchone()[0],0)
+            self.assertEqual(check(s,indices=[i]),200)
+            with patch.object(catalogue,'index_files',side_effect=OSError):
+                s.library.scan(s)
+            self.assertTrue(s.library.info['error'])
+            self.assertEqual(s.history.db.execute('SELECT count(*) FROM media_checks').fetchone()[0],1)
+            first.unlink()
+            s.library.scan(s)
+            self.assertIsNone(s.library.info['error'])
+            self.assertEqual(s.history.db.execute('SELECT count(*) FROM media_checks').fetchone()[0],0)
+
     def test_one_click(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp).resolve()
@@ -153,7 +260,7 @@ class TestCatalogue(unittest.TestCase):
             self.assertEqual(requirements,dict(Direct='Ready',Audio='Audio conversion',Remux='Remux',Legacy='Video conversion'))
             self.assertEqual(booth.dispatch(s,dict(args,indices=[-1]))[0],400)
             self.assertEqual(booth.dispatch(s,dict(args,action='prepare-selection',indices=[titles.index('Audio')]*2))[0],200)
-            wait(lambda:lib.prep.job['busy'])
+            wait(lambda:lib.prep.background)
             self.assertFalse(s.token)
             self.assertEqual(len(lib.prep.ready),1)
             choose('play-selection','Direct')
@@ -163,8 +270,11 @@ class TestCatalogue(unittest.TestCase):
             s.control('pause')
             token=s.token
             choose('queue-selection','Remux','Audio')
+            # Audio was prepared above and can play before the pending remux.
+            self.assertEqual(s.queue[0][0],'Audio')
+            self.assertNotIn('Audio',[title for title,_ in lib.prep.pending])
             choose('queue-selection','Legacy')
-            for title in ['Remux','Audio','Legacy']:
+            for title in ['Audio','Remux','Legacy']:
                 wait(lambda:not s.queue)
                 self.assertEqual(s.queue[0][0],title)
                 path=s.queue[0][1]
@@ -186,7 +296,7 @@ class TestCatalogue(unittest.TestCase):
         import sys
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp).resolve() / 'sample.mp4'
+            path = Path(tmp).resolve() / 'Playback.mp4'
             path.write_bytes(Path('test-media/sample.mp4').read_bytes())
             result=subprocess.run([sys.executable,'-B','-c',"""
 import os, sys, time
@@ -207,13 +317,19 @@ os._exit(17)
                 s=Session('Sample',path,'https://example.invalid')
             s.library.root=path.parent
             s.library.scan(s)
-            saved=s.history.progress()[str(path)]['position']
+            history=booth.dispatch(s,dict(action='history'))[1]
+            played=history['progress']['Sample']
+            self.assertEqual(played['last_played'],history['recent'][0]['updated'])
+            self.assertGreater(played['last_played'],0)
+            saved=played['position']
             self.assertGreaterEqual(saved,75)
             index=next(i for i,t in enumerate(s.library.records) if t['file']==path.name)
             code,_=booth.dispatch(s,dict(action='play-selection',resume=True,
                 version=s.library.version,indices=[index]))
             self.assertEqual(code,200)
-            wait(lambda:not s.token)
+            # The room token is set before run_queue restores the saved offset.
+            wait(lambda:s.library.prep.job['busy'])
+            self.assertTrue(s.token)
             self.assertAlmostEqual(s.position(),saved,delta=2)
             s.command('stop')
 

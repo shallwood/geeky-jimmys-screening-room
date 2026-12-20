@@ -104,8 +104,44 @@ class StorageDashboard(TestCase):
             self.assertTrue(main.exists())
             self.assertEqual(delete(uid),200)
             self.assertNotIn(src,prep.ready)
+            self.assertFalse(s.history.db.execute('SELECT name FROM media_copies').fetchall())
             self.assertEqual(delete(uid),409)
             self.assertEqual(src.read_bytes(),b'original')
+
+    def test_saved_copy_resolution(self):
+        from screening import Session
+        with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,BOOTH_CACHE=folder):
+            root=Path(folder).resolve()
+            src=root/'Pilot.mkv'
+            src.write_bytes(b'original')
+            def restart():
+                s=Session('Pilot',src,'https://example.invalid')
+                self.addCleanup(s.history.db.close)
+                p=s.library.prep
+                p.cache=root
+                p.keys,p.ready=p.lookup(s.catalog)
+                return s
+            def listing(s):
+                return booth.dispatch(s,dict(action='cache-list'))[1]['items'][0]
+            s=restart()
+            movie=s.library.prep.keys[src]
+            movie.write_bytes(b'first')
+            with patch('booth.subprocess.check_output',return_value=b'1920x1080') as probe:
+                listing(s)
+                s.monitor.dimensions.jobs.join()
+                s=restart()
+                self.assertEqual(listing(s)['resolution'],'1920×1080')
+                self.assertEqual(probe.call_count,1)
+                movie.write_bytes(b'replaced-file')
+                probe.return_value=b'1280x720'
+                self.assertIsNone(listing(s)['resolution'])
+                s.monitor.dimensions.jobs.join()
+                self.assertEqual(listing(s)['resolution'],'1280×720')
+                self.assertEqual(probe.call_count,2)
+                movie.unlink()
+                self.assertFalse(booth.dispatch(s,dict(action='cache-list'))[1]['items'])
+                self.assertNotIn(src,s.library.prep.ready)
+                self.assertFalse(s.history.db.execute('SELECT name FROM media_copies').fetchall())
 
     def test_persistent_locks(self):
         from screening import Session
